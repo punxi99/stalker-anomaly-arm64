@@ -6,7 +6,8 @@
 //#include "SkeletonAnimated.h"
 #include "Fmesh.h"
 #include "motion.h"
-#include "..\Include\xrRender\Kinematics.h"
+#include "../Include/xrRender/Kinematics.h"
+#include "coop_motion_library.h" // Anomaly Coop: a library that keys only the first bones of a skeleton
 
 motions_container* g_pMotionsContainer = 0;
 
@@ -81,6 +82,7 @@ BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
 	bool bRes = true;
 	// Load definitions
 	U16Vec rm_bones(bones->size(), BI_NONE);
+	u32 keyed_bones = u32(bones->size()); // coop: the bones the library's motions key; all of them on the stock path
 	IReader* MP = data->open_chunk(OGF_S_SMPARAMS);
 
 	if (MP)
@@ -121,6 +123,7 @@ BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
 #else
 				VERIFY3(*b_it != BI_NONE, "Can't find bone:", buf);
 #endif
+				if (m_idx >= rm_bones.size()) bRes = false; // coop: a library index past the skeleton's bones refuses the library (stock wrote past the table)
 				if (bRes) rm_bones[m_idx] = u16(*b_it);
 			}
 			part_bone_cnt = u16(part_bone_cnt + (u16)PART->bones.size());
@@ -133,10 +136,11 @@ BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
             Msg("!Different bone count[%s] [Object: '%d' <-> Motions: '%d']", N, bones->size(),part_bone_cnt);
         }
 #else
-		VERIFY3(part_bone_cnt == (u16)bones->size(), "Different bone count '%s'", N);
+		VERIFY3(part_bone_cnt <= (u16)bones->size(), "Different bone count '%s'", N); // coop: a library may key only the first bones
 #endif
 		if (bRes)
 		{
+			keyed_bones = coop_keyed_bones(N, rm_bones, part_bone_cnt, bones); // coop: the bones the library's motions key
 			// motion defs (cycle&fx)
 			u16 mot_count = MP->r_u16();
 			m_mdefs.resize(mot_count);
@@ -192,7 +196,7 @@ BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
         VERIFY3 (I->second==m_idx,"Invalid motion index:",mname);
 #endif
 		u32 dwLen = MS->r_u32();
-		for (u32 i = 0; i < bones->size(); i++)
+		for (u32 i = 0; i < keyed_bones; i++) // coop: the tracks the library holds; all bones on the stock path
 		{
 			u16 bone_id = rm_bones[i];
 			VERIFY2(bone_id != BI_NONE, "Invalid remap index.");
@@ -242,6 +246,7 @@ BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
 				MS->r_fvector3(M._initT);
 			}
 		}
+		coop_hold_bind_pose(m_motions, bones, keyed_bones, m_idx, dwLen); // coop: the bones the library does not key hold their bind pose
 	}
 	// Msg("Motions %d/%d %4d/%4d/%d, %s",p_cnt,m_cnt, m_load,m_total,m_r,N);
 	MS->close();
@@ -277,14 +282,22 @@ motions_container::~motions_container()
 
 bool motions_container::has(shared_str key)
 {
+	xrCriticalSectionGuard guard(&lock);
 	return (container.find(key) != container.end());
 }
 
 motions_value* motions_container::dock(shared_str key, IReader* data, vecBones* bones)
 {
+	// Anomaly Coop: the map is touched only under `lock` (see SkeletonMotions.h); the file is loaded outside it, so the
+	// main thread never waits for another thread's load. Two threads that loaded the same file meet at the insert: the
+	// second one drops its copy and takes the first one's (stock inserted nothing and returned a value the container did
+	// not own).
 	motions_value* result = 0;
-	SharedMotionsMapIt I = container.find(key);
-	if (I != container.end()) result = I->second;
+	{
+		xrCriticalSectionGuard guard(&lock);
+		SharedMotionsMapIt I = container.find(key);
+		if (I != container.end()) result = I->second;
+	}
 	if (0 == result)
 	{
 		// loading motions
@@ -293,7 +306,19 @@ motions_value* motions_container::dock(shared_str key, IReader* data, vecBones* 
 		result->m_dwReference = 0;
 		BOOL bres = result->load(key.c_str(), data, bones);
 		if (bres)
-			container.insert(mk_pair(key, result));
+		{
+			motions_value* spare = 0;
+			{
+				xrCriticalSectionGuard guard(&lock);
+				std::pair<SharedMotionsMapIt, bool> at = container.insert(mk_pair(key, result));
+				if (!at.second)
+				{
+					spare = result;
+					result = at.first->second;
+				}
+			}
+			xr_delete(spare); // outside the lock
+		}
 		else
 			xr_delete(result);
 	}
@@ -302,6 +327,7 @@ motions_value* motions_container::dock(shared_str key, IReader* data, vecBones* 
 
 void motions_container::clean(bool force_destroy)
 {
+	xrCriticalSectionGuard guard(&lock);
 	SharedMotionsMapIt it = container.begin();
 	SharedMotionsMapIt _E = container.end();
 	if (force_destroy)
@@ -336,6 +362,7 @@ void motions_container::clean(bool force_destroy)
 
 void motions_container::dump()
 {
+	xrCriticalSectionGuard guard(&lock);
 	SharedMotionsMapIt it = container.begin();
 	SharedMotionsMapIt _E = container.end();
 	Log("--- motion container --- begin:");
@@ -343,7 +370,7 @@ void motions_container::dump()
 	for (u32 k = 0; it != _E; k++, it++)
 	{
 		sz += it->second->mem_usage();
-		Msg("#%3d: [%3d/%5d Kb] - %s", k, it->second->m_dwReference, it->second->mem_usage() / 1024, it->first.c_str());
+		Msg("#%3d: [%3d/%5d Kb] - %s", k, u32(it->second->m_dwReference), it->second->mem_usage() / 1024, it->first.c_str());
 	}
 	Msg("--- items: %d, mem usage: %d Kb ", container.size(), sz / 1024);
 	Log("--- motion container --- end.");

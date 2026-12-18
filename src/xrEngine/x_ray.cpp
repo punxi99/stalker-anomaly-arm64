@@ -40,6 +40,10 @@
 
 #include "xrSash.h"
 #include "MonitorList.h"
+#include "renderdoc_integration.h" // coop (M3-C, R3): render-doc init (M3-B staged hook)
+#include "../xrCore/raylink_version.h"
+#include "../xrCoop/srv/coop_operator.h" // Anomaly Coop: op::redact, the command line in the log
+#include "coop_process.h" // coop: the startup of a server's process and the co-op Steam overlay
 
 #ifndef XR_PLATFORM_APPLE
 extern "C" void XR_EARLY_INIT();
@@ -184,6 +188,7 @@ ENGINE_API string_path g_sLaunchWorkingFolder;
 // startup point
 void InitEngine()
 {
+	DevicePtr = &Device; // coop (M3-C, R3): b73 sets the global device pointer at engine init
 	Engine.Initialize();
 	while (!g_bIntroFinished) Sleep(100);
 	Device.Initialize();
@@ -316,8 +321,10 @@ void destroyConsole()
 
 void destroyEngine()
 {
+	coop_steam_overlay_stop(); // coop: no Steam callback runs while the device and the engine go away
 	Device.Destroy();
 	Engine.Destroy();
+	DevicePtr = nullptr; // coop (M3-C, R3)
 }
 
 void execUserScript()
@@ -695,11 +702,14 @@ static void Startup_Create()
 
 #ifdef XR_USE_DISCORD
 	//Discord Rich Presence - Rezy
-	Init_Discord();
+	if (g_dedicated_server)
+		use_discord = false; // Anomaly Coop: the player is the host's window, not this process
+	else
+		Init_Discord();
 #endif
 
 	//Reshade
-	use_reshade = init_reshade();
+	use_reshade = !g_dedicated_server && init_reshade(); // Anomaly Coop: a map server shows nothing
 	if (use_reshade)
 		Msg("[ReShade]: Loaded compatibility addon");
 	else
@@ -1020,6 +1030,7 @@ void foo()
 #endif // 0
 
 ENGINE_API bool g_dedicated_server = false;
+ENGINE_API bool g_coop_dedicated = false; // Anomaly Coop: IGame_Persistent.h (-coop_dedicated, coop_process.h)
 
 #ifndef DEDICATED_SERVER
 
@@ -1036,6 +1047,7 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 #else // DEDICATED_SERVER
 	Debug._initialize(false);
 #endif // DEDICATED_SERVER
+	coop_headless_read_key(lpCmdLine); // coop: a server's process is known before the mutex, the splash and the core
 
 	if (!IsDebuggerPresent())
 	{
@@ -1162,10 +1174,15 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 	// g_temporary_stuff = &trivial_encryptor::decode;
 
 	compute_build_id();
-	Core._initialize("xray", NULL, TRUE, fsgame[0] ? fsgame : NULL);
+	Core._initialize("xray", coop_process_log_callback(), TRUE, fsgame[0] ? fsgame : NULL);
+	renderdoc_initialize(); // coop (M3-C, R3)
+	coop_process_configure_sound(); // coop: a server's process plays nothing
+	if (!g_dedicated_server)
+		coop_steam_overlay_start(); // coop: before the first D3D device, so the overlay hooks it
 
 	InitSettings();
-	Msg(XRAY_MONOLITH_VERSION);
+	// RayLink: "RayLink Engine b28 - S.T.A.L.K.E.R. Anomaly 1.5.3 (based on X-Ray Monolith v1.5.3)"
+	Msg("%s - %s (based on %s)", RAYLINK_ENGINE_VERSION, RAYLINK_GAME_NAME, XRAY_MONOLITH_VERSION);
 
 	{
 		FS_FileSet fset;
@@ -1227,7 +1244,7 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 		extern bool ignore_verify;
 		ignore_verify = !strstr(Core.Params, "-dbgdev");
 
-		Msg("command line %s", Core.Params);
+		Msg("command line %s", coop::op::redact(Core.Params).c_str()); // Anomaly Coop: one-time tokens stay out of the log
 		LPCSTR sashName = "-openautomate ";
 		if (strstr(lpCmdLine, sashName))
 		{
@@ -1248,7 +1265,9 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 		};
 
 #ifndef DEDICATED_SERVER
-		if (strstr(Core.Params, "-r2a"))
+		if (g_dedicated_server)
+			Console->Execute("renderer renderer_r4"); // Anomaly Coop: the only one of this exe, never user.ltx's
+		else if (strstr(Core.Params, "-r2a"))
 			Console->Execute("renderer renderer_r2a");
 		else if (strstr(Core.Params, "-r2"))
 			Console->Execute("renderer renderer_r2");
@@ -1536,6 +1555,7 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
 			Console->Hide();
 			g_pGameLevel->net_Stop();
 			DEL_INSTANCE(g_pGameLevel);
+			g_loading_events.clear(); // Anomaly Coop: a level stopped before it loaded: its steps are methods of the object just deleted
 			Console->Show();
 
 			if ((FALSE == Engine.Event.Peek("KERNEL:quit")) && (FALSE == Engine.Event.Peek("KERNEL:start")))
@@ -1616,6 +1636,8 @@ void CApplication::LoadEnd()
 		Msg("* phase cmem: %lld K", Memory.mem_usage() / 1024);
 		Console->Execute("stat_memory");
 		g_appLoaded = TRUE;
+		if (g_dedicated_server)
+			destroy_loading_shaders(); // Anomaly Coop: g_bootComplete, the load screen that does it is never up here
 		// DUMP_PHASE;
 	}
 }

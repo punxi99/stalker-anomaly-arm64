@@ -11,6 +11,8 @@
 
 #include "stdafx.h"
 #include "MonitorList.h"
+#include "../xrCoop/coop_device_rules.h" // Anomaly Coop
+#include "../xrCoop/coop_device_stalls.h" // coop: the length of a long enumeration
 
 #ifdef XR_PLATFORM_APPLE
 # include <SDL3/SDL_video.h>
@@ -342,6 +344,7 @@ void fill_vid_monitor_list()
 {
     if (vid_monitor_token != nullptr)
         return;
+    const u64 coop_from = coop::device::steady_ms(); // coop: a long enumeration blocks the frame, its line says how long
 
     GdiToInfoMap friendly_map;
     BuildFriendlyNameMap(friendly_map);
@@ -384,7 +387,7 @@ void fill_vid_monitor_list()
     vid_monitor_token[N + 1].name = nullptr;
     vid_monitor_token[N + 1].id   = -1;
 
-    Msg("* vid_monitor: enumerated %u monitor(s)", N);
+    Msg("* vid_monitor: enumerated %u monitor(s)%s", N, coop::device::took(" in", coop_from, coop::device::steady_ms()).text); // coop: the length when long (coop_device_stalls.h)
 }
 
 #else // XR_PLATFORM_APPLE
@@ -396,6 +399,7 @@ void fill_vid_monitor_list()
 {
     if (vid_monitor_token != nullptr)
         return;
+    const u64 coop_from = coop::device::steady_ms(); // coop: a long enumeration blocks the frame, its line says how long
 
     int count = 0;
     SDL_DisplayID* displays = SDL_GetDisplays(&count);
@@ -446,7 +450,7 @@ void fill_vid_monitor_list()
 
     if (displays)
         SDL_free(displays);
-    Msg("* vid_monitor: enumerated %u monitor(s)", N);
+    Msg("* vid_monitor: enumerated %u monitor(s)%s", N, coop::device::took(" in", coop_from, coop::device::steady_ms()).text); // coop: the length when long (coop_device_stalls.h)
 }
 
 #endif // XR_PLATFORM_APPLE

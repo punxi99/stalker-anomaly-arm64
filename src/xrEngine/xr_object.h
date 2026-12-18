@@ -66,6 +66,8 @@ private:
 	shared_str NameObject;
 	shared_str NameSection;
 	shared_str NameVisual;
+
+    bool m_ForceDestroy;
 protected:
 	// Parentness
 	CObject* Parent;
@@ -100,7 +102,7 @@ public:
 	virtual BOOL Ready() { return Props.net_Ready; }
 	BOOL GetTmpPreDestroy() const { return Props.bPreDestroy; }
 	void SetTmpPreDestroy(BOOL b) { Props.bPreDestroy = b; }
-	virtual float shedule_Scale() { return Device.vCameraPosition.distance_to(Position()) / 200.f; }
+	virtual float shedule_Scale(); // Anomaly Coop: out of line (xr_object.cpp), asks the scheduler's viewers too
 	virtual bool shedule_Needed() { return processing_enabled(); };
 
 	// Parentness
@@ -142,9 +144,8 @@ public:
 	virtual CObject* dcast_CObject() { return this; }
 	virtual IRenderable* dcast_Renderable() { return this; }
 
-	virtual void OnChangeVisual()
-	{
-	}
+	// Anomaly Coop (M3-C, R3): out of line (xr_object.cpp) — invokes CObjectList::relcase_visual_invoke
+	virtual void OnChangeVisual();
 
 	virtual IPhysicsShell* physics_shell() { return 0; }
 
@@ -176,6 +177,9 @@ public:
 	ICF BOOL getSVU() const { return Props.net_SV_Update; }
 	ICF void setReady(BOOL _ready) { Props.net_Ready = _ready ? 1 : 0; }
 	ICF BOOL getReady() const { return Props.net_Ready; }
+
+    ICF bool getForceDestroy() { return m_ForceDestroy; }
+    ICF void setForceDestroy() { m_ForceDestroy = true; }
 
 	//---------------------------------------------------------------------
 	CObject();
@@ -251,6 +255,7 @@ public:
     bool GetBulletCheckVisual() { return BulletCheckVisual; }
     void SetBulletCheckVisual(bool value) { BulletCheckVisual = value; }
 #endif
+	u64 coop_o_order = 0; // Anomaly Coop (PERF-3): place in the object list's walk, written by CObjectList only (xrCoop/coop_puppet_index.h); last, so no offset moves
 };
 
 #pragma pack(pop)

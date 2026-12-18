@@ -201,6 +201,16 @@ public:
 	virtual float OnThunderboltSound(LPCSTR file, float distance) { return 1.0f; }
 	// looped rain ambient volume gate, overridden by the game layer to ask Lua. Returns 1.0 for vanilla.
 	virtual float OnRainSound(LPCSTR file) { return 1.0f; }
+	// Anomaly Coop: called before a device reset (vid_restart, a resolution change, a monitor switch) starts. The reset
+	// blocks the frame loop for 10-20 s with GAMMA; the game layer keeps its co-op session link alive meanwhile.
+	virtual void OnDeviceResetBegin() {}
+	// Anomaly Coop (parity audit W5): a client's sky strikes only on the host's word, and the host tells of each bolt.
+	virtual bool OnThunderboltFollows() { return false; }
+	virtual void OnThunderbolt(LPCSTR id, float period, float duration, u32 seed) {}
+	// coop: called before the work of a window switch (CRenderDevice::OnWM_Activate: in exclusive fullscreen the swap chain
+	// leaves or takes the display). It blocks the main thread inside the window message, for many seconds on some systems; the
+	// game layer keeps its co-op session link alive meanwhile, as through a device reset.
+	virtual void OnWindowSwitchBegin() {}
 
 	struct pda_data
 	{
@@ -231,5 +241,7 @@ public:
 };
 
 extern ENGINE_API bool g_dedicated_server;
+// coop: -coop_dedicated: that process with a console window, as the world server without a player (docs/DEDICATED_HOST.md).
+extern ENGINE_API bool g_coop_dedicated;
 extern ENGINE_API IGame_Persistent* g_pGamePersistent;
 #endif //IGame_PersistentH

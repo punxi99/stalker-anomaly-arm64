@@ -23,6 +23,18 @@
 #include "render.h"
 #include <chrono>
 
+// Anomaly Coop (M3-C, R3): the freeze watcher, the continual clock, the cursor policy, the render-doc poller
+#include "cursor_policy.h" // Anomaly Coop: free cursor in windowed menus
+#include "../xrCoop/coop_continual_clock.h" // Anomaly Coop
+#include "../xrCoop/coop_device_stalls.h" // coop: the lines of a main thread that stands still in the device's work
+#include "renderdoc_integration.h"
+// coop: release collected sounds at the frame join. apple (M3-C, R3): script_sound_deferred.h comes with the xrGame
+// coop port (R2, another session); until it lands this file compiles without the drain calls.
+#if __has_include("../../xrGame/script_sound_deferred.h")
+#include "../../xrGame/script_sound_deferred.h"
+#define XR_ENGINE_HAS_SCRIPT_SOUND_DEFERRED 1
+#endif
+
 // must be defined before include of FS_impl.h
 #define INCLUDE_FROM_ENGINE
 #include "../xrCore/FS_impl.h"
@@ -40,6 +52,7 @@
 
 ENGINE_API CRenderDevice Device;
 ENGINE_API CLoadScreenRenderer load_screen_renderer;
+ENGINE_API CRenderDevice* DevicePtr = nullptr;
 
 
 ENGINE_API BOOL g_bRendering = FALSE;
@@ -70,6 +83,9 @@ BOOL CRenderDevice::Begin()
 	PROF_EVENT();
 
 #ifndef DEDICATED_SERVER
+	if (g_dedicated_server)
+		return FALSE; // Anomaly Coop: a map server draws nothing: no seqRender, no End, no Present, no device state to ask
+
 	switch (m_pRender->GetDeviceState())
 	{
 	case IRenderDeviceRender::dsOK:
@@ -252,7 +268,7 @@ void CRenderDevice::PreCache(u32 amount, bool b_draw_loadscreen, bool b_wait_use
 #ifdef DEDICATED_SERVER
     amount = 0;
 #else
-	if (m_pRender->GetForceGPU_REF())
+	if (m_pRender->GetForceGPU_REF() || g_dedicated_server) // Anomaly Coop: End() counts these frames down, a map server has no End()
 		amount = 0;
 #endif
 
@@ -403,6 +419,18 @@ static std::atomic<bool> mt_freeze_running{false};
 static std::atomic<u64> mt_freeze_tick{0};
 static std::atomic<bool> mt_freeze_loading{false};
 
+CTimer FreezeTimer;
+// coop: the freeze watcher's two lines (coop_device_stalls.h): a stretch without a pass of the main loop, told once at the stock
+// limit by mt_FreezeThread, and its end, told by the pass that ends it (on_idle).
+static coop::device::FrameWatch g_coop_frames;
+
+// coop: a line coop_device_stalls.h made, if it made one
+static void coop_tell(const coop::device::Text& line)
+{
+	if (line)
+		Msg("%s", line.text);
+}
+
 void mt_FreezeThread(void *ptr) {
 	float freezetime = 0.f;
 	float repeatcheck = 500.f;
@@ -420,6 +448,7 @@ void mt_FreezeThread(void *ptr) {
 
 		START_PROFILE("Check timer");
 		const u64 last_tick = mt_freeze_tick.load(std::memory_order_relaxed);
+		coop_tell(g_coop_frames.stalled(coop::device::steady_ms(), u32(freezetime))); // coop: once per stretch, before the flush writes it out
 		if (float(double(CPU::QPC() - last_tick) / double(CPU::qpc_freq)) * 1000.f > freezetime)
 		{
 			FlushLog();
@@ -438,6 +467,8 @@ void CRenderDevice::on_idle()
 {
 	mt_freeze_tick.store(CPU::QPC(), std::memory_order_relaxed);
 	mt_freeze_loading.store(!g_loading_events.empty(), std::memory_order_relaxed);
+	FreezeTimer.Start();
+	coop_tell(g_coop_frames.began(coop::device::steady_ms())); // coop: the end of a stretch the freeze watcher told of, with its length
 
 	if (!b_is_Ready)
 	{
@@ -448,9 +479,8 @@ void CRenderDevice::on_idle()
 	PROF_FRAME("X-RAY Primary thread");
 	PROF_EVENT();
 
-#ifdef DEDICATED_SERVER
-    u32 FrameStartTime = TimerGlobal.GetElapsed_ms();
-#endif
+	// Anomaly Coop: not TimerGlobal, a paused game has frames too
+	const u32 CoopFrameStartTime = timeGetTime();
 
 	START_PROFILE("Set stat gathering");
 	if (psDeviceFlags.test(rsStatistic))
@@ -471,6 +501,32 @@ void CRenderDevice::on_idle()
 	{
 		PROF_EVENT("Start xrSASH Benchmark");
 		g_SASH.StartBenchmark();
+	}
+
+	if (Device.ModelDefferClear)
+	{
+		Device.ModelDefferClear();
+	}
+
+	{
+		PROF_EVENT("seqParallelBeforRender");
+		xrCriticalSectionGuard guard(&Device.seqParallelBeforRenderCS);
+
+		// A callback invoked here can destroy an object that owns a particle
+		// group, and PS::CParticleGroup::SItem::~SItem cancels its own pending
+		// entry in this very vector. That cancellation clears the entry in
+		// place instead of erasing it, so the vector never changes size while
+		// we walk it. Skip the cleared entries; the clear() below drops them.
+		// Index by position and copy each delegate before invoking it, so an
+		// entry appended by a callback is still handled safely.
+		for (size_t it = 0; it < Device.seqParallelBeforRender.size(); ++it)
+		{
+			auto Callback = Device.seqParallelBeforRender[it];
+			if (Callback)
+				Callback();
+		}
+
+		Device.seqParallelBeforRender.clear();
 	}
 
 	FrameMove();
@@ -610,18 +666,25 @@ void CRenderDevice::on_idle()
 		seqFrameMT.Process(rp_Frame);
 	}
 
+#ifdef XR_ENGINE_HAS_SCRIPT_SOUND_DEFERRED
+	script_sound_deferred::drain(); // coop: the sound processor has finished this frame (apple: after the mt_Thread join)
+#endif
+
 	if (psLua_ParallelGC_debug && psLua_ParallelGC && Device.LuaGCDebug)
 	{
 		Device.LuaGCDebug();
 	}
 
-#ifdef DEDICATED_SERVER
-    u32 FrameEndTime = TimerGlobal.GetElapsed_ms();
-    u32 FrameTime = (FrameEndTime - FrameStartTime);
-    u32 DSUpdateDelta = 1000 / g_svDedicateServerUpdateReate;
-    if (FrameTime < DSUpdateDelta)
-        Sleep(DSUpdateDelta - FrameTime);
-#endif
+	// Anomaly Coop: the work of the frame without the sleep, for coop_mapserver_stats. A map server keeps to 30 frames a second.
+	// (apple, M3-C: replaces the old DEDICATED_SERVER-only TimerGlobal timing; timeGetTime keeps counting in a paused game.)
+	const u32 CoopFrameTime = timeGetTime() - CoopFrameStartTime;
+	frame_work.add(CoopFrameTime);
+	if (g_dedicated_server)
+	{
+		const u32 DSUpdateDelta = 1000 / g_svDedicateServerUpdateReate;
+		if (CoopFrameTime < DSUpdateDelta)
+			Sleep(DSUpdateDelta - CoopFrameTime);
+	}
 	if (!b_is_Active)
 		Sleep(1);
 }
@@ -750,7 +813,10 @@ void CRenderDevice::RunBegin()
 	// Message cycle
 	seqAppStart.Process(rp_AppStart);
 	m_pRender->ClearTarget();
-	SetForegroundWindow(m_hWnd);
+	if (g_dedicated_server)
+		b_is_Active = TRUE; // Anomaly Coop: the hidden window is never activated, and the clocks of an inactive game stand still
+	else
+		SetForegroundWindow(m_hWnd);
 }
 
 void CRenderDevice::RunEnd()
@@ -771,6 +837,12 @@ void CRenderDevice::RunEnd()
 	}
 	// DeleteCriticalSection (&mt_csEnter);
 	// DeleteCriticalSection (&mt_csLeave);
+
+	secondary_tasks.wait(); // Anomaly Coop (M3-C, R3): b73 joins its frame-task group here; the apple port keeps the group empty (staged)
+#ifdef XR_ENGINE_HAS_SCRIPT_SOUND_DEFERRED
+	script_sound_deferred::drain(); // coop: release remaining sounds before the sound core shuts down
+#endif
+	ParticleWorkerCallback.clear();
 }
 
 u32 app_inactive_time = 0;
@@ -789,7 +861,8 @@ void CRenderDevice::FrameMove()
 
 	dwFrame++;
 	Core.dwFrame = dwFrame;
-	dwTimeContinual = TimerMM.GetElapsed_ms() - app_inactive_time;
+	renderdoc_poll_captures(); // Anomaly Coop (M3-C, R3): render-doc hotkey polling (M3-B staged, implementation in apple tree)
+	dwTimeContinual = coop::continual_ms(TimerMM.GetElapsed_ms(), app_inactive_time, app_inactive_time_start, !!b_is_Active); // Anomaly Coop: it never goes back
 	if (psDeviceFlags.test(rsConstantFPS))
 	{
 		PROF_EVENT("Constant FPS");
@@ -837,6 +910,10 @@ void CRenderDevice::FrameMove()
 	START_PROFILE("Process seqFrame");
 	Device.seqFrame.Process(rp_Frame);
 	STOP_PROFILE;
+
+	// Anomaly Coop: free cursor in windowed menus: a menu may have opened or closed this frame
+	UpdateCursorClip();
+
 	g_bLoaded = TRUE;
 	//else
 	// seqFrame.Process(rp_Frame);
@@ -852,7 +929,7 @@ void CRenderDevice::Pause(BOOL bOn, BOOL bTimer, BOOL bSound, LPCSTR reason)
 
 	static int snd_emitters_ = -1;
 
-	if (g_bBenchmark)
+	if (g_bBenchmark || g_dedicated_server) // Anomaly Coop: a map server serves players, it never stops the clock
 		return;
 #ifndef DEDICATED_SERVER
 	if (bOn)
@@ -918,9 +995,70 @@ bool CRenderDevice::Paused()
 	return g_pauseMngr().Paused();
 }
 
+extern int g_free_cursor; // coop: console g_free_cursor 0/1 (xr_ioc_cmd.cpp)
+// apple (M3-C, R3): Win32 EqualRect is not in the xr_window subset; the same bit-for-bit compare
+#ifdef XR_PLATFORM_APPLE
+static inline BOOL coop_rect_equal(const RECT* a, const RECT* b)
+{
+	return a->left == b->left && a->top == b->top && a->right == b->right && a->bottom == b->bottom;
+}
+#define coop_EqualRect coop_rect_equal
+#else
+#define coop_EqualRect EqualRect
+#endif
+// Anomaly Coop: free cursor in windowed menus
+// The one place that calls ClipCursor while the game runs: the render layers, the screenmode console command, device
+// create / reset and the main menu all come here. cursor_should_clip() decides; ClipCursor runs only when the answer
+// or the client rectangle changes. `force` re-applies it regardless (after a reset, a resize or an activation the
+// rectangle may have moved). Main thread only. ShowCursor is not touched here.
+void CRenderDevice::UpdateCursorClip(bool force)
+{
+	if (!m_hWnd || g_dedicated_server) // Anomaly Coop: ClipCursor is the desktop's, it would catch the player's cursor
+		return;
+
+	const bool want_clip = cursor_should_clip(m_window_focused, g_screenmode, m_ui_cursor_visible.load(),
+		static_cast<u32>(g_free_cursor));
+
+	RECT rect = {};
+	if (want_clip)
+	{
+		GetClientRect(m_hWnd, &rect);
+		MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&rect), 2);
+	}
+
+	if (!force && want_clip == m_cursor_clipped && (!want_clip || coop_EqualRect(&rect, &m_cursor_clip_rect)))
+		return;
+
+	if (!ClipCursor(want_clip ? &rect : nullptr))
+		return; // refused (another desktop is active, say): keep the cache as it was, the next call tries again
+
+	m_cursor_clipped = want_clip;
+	m_cursor_clip_rect = rect;
+}
+
+// coop: a window switch blocks the main thread inside its window message: in exclusive fullscreen the render's handler
+// (CHW::OnAppActivate / OnAppDeactivate, maybe the first of its sequence) makes the swap chain leave or take the display, for
+// many seconds on some systems. The game layer holds its session link from before the sequence on
+// (IGame_Persistent::OnWindowSwitchBegin), and its next frame decides again, as after a device reset. A switch of
+// coop::device::kLongMs or more gets a line on the steady clock.
+static u64 coop_window_switch_begins()
+{
+	if (g_pGamePersistent)
+		g_pGamePersistent->OnWindowSwitchBegin();
+	return coop::device::steady_ms();
+}
+
+static void coop_window_switch_ended(LPCSTR head, u64 from_ms)
+{
+	coop_tell(coop::device::took(head, from_ms, coop::device::steady_ms()));
+}
+
 #ifndef XR_PLATFORM_APPLE
 void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 {
+	if (g_dedicated_server)
+		return; // Anomaly Coop: active from Run() on, whatever the desktop does
+
 	u16 fActive = LOWORD(wParam);
 	BOOL fMinimized = (BOOL)HIWORD(wParam);
 	BOOL bActive = ((fActive != WA_INACTIVE) && (!fMinimized)) ? TRUE : FALSE;
@@ -930,6 +1068,11 @@ void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 
 void CRenderDevice::OnAppActive(bool bActive)
 {
+	if (g_dedicated_server)
+		return; // Anomaly Coop: active from Run() on, whatever the desktop does (apple: the SDL path runs through here too)
+
+	m_window_focused = (bActive != FALSE); // Anomaly Coop: free cursor in windowed menus
+
 	if (psDeviceFlags2.test(rsAlwaysActive) && g_screenmode != 2)
 	{
 		Device.b_is_Active = TRUE;
@@ -941,19 +1084,13 @@ void CRenderDevice::OnAppActive(bool bActive)
 			if (Device.b_hide_cursor)
 			{
 				ShowCursor(FALSE);
-				if (m_hWnd)
-				{
-					RECT winRect;
-					GetClientRect(m_hWnd, &winRect);
-					MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
-					ClipCursor(&winRect);
-				}
+				UpdateCursorClip(true); // Anomaly Coop: free cursor in windowed menus
 				pInput->OnAppActivate();
 			}
 			else
 			{
 				ShowCursor(TRUE);
-				ClipCursor(NULL);
+				UpdateCursorClip(true); // Anomaly Coop: free cursor in windowed menus
 				pInput->OnAppDeactivate();
 			}
 		}
@@ -967,7 +1104,9 @@ void CRenderDevice::OnAppActive(bool bActive)
 
 		if (Device.b_is_Active)
 		{
+			const u64 coop_switch_from = coop_window_switch_begins(); // coop: the session link is held through the switch
 			Device.seqAppActivate.Process(rp_AppActivate);
+			coop_window_switch_ended("* device: activating the window took", coop_switch_from); // coop: a long switch gets a line
 			app_inactive_time += TimerMM.GetElapsed_ms() - app_inactive_time_start;
 
 #ifndef DEDICATED_SERVER
@@ -975,21 +1114,17 @@ void CRenderDevice::OnAppActive(bool bActive)
             if (!editor())
 # endif // #ifdef INGAME_EDITOR
 			ShowCursor(FALSE);
-			if (m_hWnd)
-			{
-				RECT winRect;
-				GetClientRect(m_hWnd, &winRect);
-				MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
-				ClipCursor(&winRect);
-			}
+			UpdateCursorClip(true); // Anomaly Coop: free cursor in windowed menus
 #endif // #ifndef DEDICATED_SERVER
 		}
 		else
 		{
 			app_inactive_time_start = TimerMM.GetElapsed_ms();
+			const u64 coop_switch_from = coop_window_switch_begins(); // coop: the session link is held through the switch
 			Device.seqAppDeactivate.Process(rp_AppDeactivate);
+			coop_window_switch_ended("* device: deactivating the window took", coop_switch_from); // coop: a long switch gets a line
 			ShowCursor(TRUE);
-			ClipCursor(NULL);
+			UpdateCursorClip(true); // Anomaly Coop: free cursor in windowed menus
 		}
 	}
 }

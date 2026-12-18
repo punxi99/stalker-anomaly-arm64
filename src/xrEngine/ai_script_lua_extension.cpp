@@ -10,6 +10,12 @@
 #include "stdafx.h"
 #include "ai_script_lua_extension.h"
 #include "ai_script_space.h"
+// Anomaly Coop (TZ R74): room for the header's terminator. apple (M3-C, R3): script_file_rules.h comes with the
+// xrServerEntities coop port (another session); until it lands this file compiles on the stock path.
+#if __has_include("../xrServerEntities/script_file_rules.h")
+#include "../xrServerEntities/script_file_rules.h"
+#define XR_ENGINE_HAS_SCRIPT_FILE_RULES 1
+#endif
 
 #ifdef XRRENDER_R4_EXPORTS
 #define ENGINE_BUILD
@@ -259,8 +265,16 @@ bool Script::bfLoadBuffer(CLuaVirtualMachine* tpLuaVM, LPCSTR caBuffer, size_t t
 		string256 insert;
 		xr_sprintf(insert, sizeof(insert), "local this = %s\n", caNameSpaceName);
 		size_t str_len = xr_strlen(insert);
+#if defined(XR_ENGINE_HAS_SCRIPT_FILE_RULES)
+		// Anomaly Coop (TZ R74, section 6.16): the same buffer as CScriptStorage::load_buffer, one byte short of the header's
+		// terminator for an empty file (a zero-byte shader script would stop the renderer at init).
+		size_t const total_size = script_file_rules::buffer_size(str_len, tSize);
+		LPSTR script = xr_alloc<char>(u32(total_size));
+		xr_strcpy(script, total_size, insert);
+#else
 		LPSTR script = xr_alloc<char>(u32(str_len + tSize));
 		xr_strcpy(script, str_len + tSize, insert);
+#endif
 		CopyMemory(script + str_len, caBuffer, u32(tSize));
 		l_iErrorCode = luaL_loadbuffer(tpLuaVM, script, tSize + str_len, caScriptName);
 		xr_free(script);
