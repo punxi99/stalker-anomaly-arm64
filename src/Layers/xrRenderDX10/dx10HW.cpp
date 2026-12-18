@@ -13,9 +13,12 @@
 #pragma warning(default:4995)
 #include "../xrRender/HW.h"
 #include "../../xrEngine/XR_IOConsole.h"
+#include "../../xrEngine/renderdoc_integration.h"
 #include "../../Include/xrAPI/xrAPI.h"
 #include "../xrRender/xrRender_console.h"
 #include "../xrRender/AppleWindow.h"
+#include "../../xrCore/gpu_device_lost.h" // RayLink: the note on a lost device (install_device_lost_note)
+#include "../../xrCoop/coop_device_rules.h" // choose_video_mode: the swap chain's size (selectResolution)
 
 #include "StateManager\dx10SamplerStateCache.h"
 #include "StateManager\dx10StateCache.h"
@@ -34,6 +37,65 @@ void	free_render_mode_list		()			{}
 #endif
 
 CHW HW;
+
+#if defined(USE_DX11) && !defined(XR_PLATFORM_APPLE)
+// apple (M3-C, R3): блок RayLink перенесён дословно, но на apple не активен: в MetalD3D11-шиме нет IDXGIAdapter3/
+// QueryVideoMemoryInfo (и DXGI_ERROR_DRIVER_INTERNAL_ERROR не определён). Debug::set_device_lost_note в apple-xrCore есть
+// (M3-B). Требует ручного мерджа при M1-A (conflict), когда шим даст IDXGIAdapter3.
+// xr_gpu (xrCore, no Windows headers) spells the codes out; here the SDK's own values check them.
+static_assert(xr_gpu::code_ok == S_OK, "xr_gpu::code_ok");
+static_assert(xr_gpu::code_invalid_call == DXGI_ERROR_INVALID_CALL, "xr_gpu::code_invalid_call");
+static_assert(xr_gpu::code_device_removed == DXGI_ERROR_DEVICE_REMOVED, "xr_gpu::code_device_removed");
+static_assert(xr_gpu::code_device_hung == DXGI_ERROR_DEVICE_HUNG, "xr_gpu::code_device_hung");
+static_assert(xr_gpu::code_device_reset == DXGI_ERROR_DEVICE_RESET, "xr_gpu::code_device_reset");
+static_assert(xr_gpu::code_driver_internal_error == DXGI_ERROR_DRIVER_INTERNAL_ERROR, "xr_gpu::code_driver_internal_error");
+static_assert(xr_gpu::code_out_of_memory == E_OUTOFMEMORY, "xr_gpu::code_out_of_memory");
+
+// RayLink (crash triage, 2026-11-25, report RL-5TE8-EFGE): why the device was lost, for the log and the FATAL
+// (xrDebug::set_device_lost_note). Set only for the hardware device of CreateDevice, cleared in DestroyDevice before the
+// device goes. The adapter is the device's own (D3D11CreateDevice takes the default adapter, not m_pAdapter), asked once at
+// creation: the crash path only reads it. IDXGIAdapter3 needs Windows 10; without it the note has no memory part.
+static IDXGIAdapter3* s_device_lost_adapter = nullptr;
+
+static bool renderer_device_lost_note(long /*code*/, char* out, unsigned int out_size)
+{
+    ID3D11Device1* const device = HW.pDevice;
+    if (!device)
+        return false;
+    const HRESULT reason = device->GetDeviceRemovedReason();
+    DXGI_QUERY_VIDEO_MEMORY_INFO memory = {};
+    IDXGIAdapter3* const adapter = s_device_lost_adapter;
+    const bool have_memory =
+        adapter && SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory));
+    xr_gpu::format_note(out, out_size, reason, have_memory, memory.CurrentUsage, memory.Budget);
+    return true;
+}
+
+static void install_device_lost_note(ID3D11Device* device)
+{
+    _RELEASE(s_device_lost_adapter);
+    IDXGIDevice* dxgi_device = nullptr;
+    if (SUCCEEDED(device->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgi_device)))
+    {
+        IDXGIAdapter* adapter = nullptr;
+        if (SUCCEEDED(dxgi_device->GetAdapter(&adapter)))
+        {
+            if (FAILED(adapter->QueryInterface(__uuidof(IDXGIAdapter3), (void**)&s_device_lost_adapter)))
+                s_device_lost_adapter = nullptr;
+            adapter->Release();
+        }
+        dxgi_device->Release();
+    }
+    Debug.set_device_lost_note(renderer_device_lost_note);
+}
+
+// Only the hook goes: the adapter stays until the next install (or the process end), so a crash on another thread while
+// the device goes cannot reach a released adapter (review of 2026-11-25).
+static void remove_device_lost_note()
+{
+    Debug.set_device_lost_note(nullptr);
+}
+#endif // USE_DX11, !XR_PLATFORM_APPLE
 
 //	DX10: Don't neeed this?
 /*
@@ -319,6 +381,17 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     m_hWnd = hwnd;
 #endif
     m_move_window = move_window;
+
+#if defined(USE_DX11)
+    // coop: a server's process takes its WARP device before CreateD3D: that device needs no adapter and no display output,
+    // and CreateD3D's output query is fatal where Windows gives none (a disconnected session, a machine without a monitor)
+    if (g_dedicated_server)
+    {
+        CreateHeadless();
+        return;
+    }
+#endif
+
     CreateD3D();
 
     /* Partially implemented dynamic load
@@ -554,7 +627,8 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 #ifdef DEBUG
 	//createDeviceFlags |= D3Dxx_CREATE_DEVICE_DEBUG;
 #endif
-    HRESULT R;
+    HRESULT R = S_OK; // coop: the DX11 path reports failures through R_CHK and never sets R; the check below must not read
+                      // an uninitialized value (a garbage negative one would end the game at start)
     // Create the device
     //	DX10 don't need it?
 	//u32 GPU		= selectGPU();
@@ -593,6 +667,10 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 
     _RELEASE(device);
     _RELEASE(context);
+
+#if defined(USE_DX11) && !defined(XR_PLATFORM_APPLE)
+    install_device_lost_note(pDevice); // RayLink: a lost device says why (above); на apple — staged (см. блок выше)
+#endif
 
     // create swapchain
 #if defined(XR_PLATFORM_APPLE)
@@ -730,6 +808,71 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     // #endif
 }
 
+#if defined(USE_DX11)
+// Anomaly Coop: a map server (-coop_mapserver) is a windowless process that draws nothing. The renderer stays, the game needs its
+// models, sectors and the objects it creates at load, so a device must exist, and this one is the cheapest that does:
+// - WARP, not the hardware device: no video driver in the process (100+ MB of it, its threads, its shader cache), no VRAM of
+//   the card the host plays on, nothing the game's own device could lose. Nothing is ever drawn, so its speed does not matter;
+// - no swap chain: nothing to show, and CHW::Reset and updateWindowProps, which show the window and take the focus, never run.
+//   Device.Begin() refuses every frame (device.cpp), so nothing reaches Present either;
+// - the base targets are plain textures of 64x64: every target of CRenderTarget follows them (r4.cpp cuts the shadow map).
+void CHW::CreateHeadless()
+{
+    constexpr u32 size = 64;
+
+    Caps.id_vendor = 0x1414; // Microsoft, the Basic Render Driver: not the card the DXGI adapter names
+    Caps.id_device = 0x8c;
+    Caps.fTarget = D3DFMT_X8R8G8B8;
+    Caps.fDepth = selectDepthStencil(Caps.fTarget);
+
+    ZeroMemory(&m_ChainDesc, sizeof(m_ChainDesc));
+    ZeroMemory(&m_ChainDescFullscreen, sizeof(m_ChainDescFullscreen));
+    m_ChainDesc.Width = size;
+    m_ChainDesc.Height = size;
+    m_ChainDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    m_ChainDesc.SampleDesc.Count = 1;
+    m_ChainDesc.BufferCount = 1;
+    m_ChainDescFullscreen.Windowed = TRUE;
+    m_DriverType = D3D_DRIVER_TYPE_WARP;
+    m_SupportsVRR = false;
+
+    const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    R_CHK(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, &level, 1,
+        D3D11_SDK_VERSION, &device, &FeatureLevel, &context));
+    R_CHK(device->QueryInterface(&pDevice));
+    R_CHK(context->QueryInterface(&pContext));
+    _RELEASE(device);
+    _RELEASE(context);
+    R_CHK(pContext->QueryInterface(__uuidof(ID3DUserDefinedAnnotation), (void**)&pAnnotation));
+
+    D3D_TEXTURE2D_DESC desc;
+    ZeroMemory(&desc, sizeof(desc));
+    desc.Width = size;
+    desc.Height = size;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = m_ChainDesc.Format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D_USAGE_DEFAULT;
+    desc.BindFlags = D3D_BIND_RENDER_TARGET;
+    ID3DTexture2D* texture;
+    R_CHK(pDevice->CreateTexture2D(&desc, NULL, &texture));
+    R_CHK(pDevice->CreateRenderTargetView(texture, NULL, &pBaseRT));
+    _RELEASE(texture);
+
+    desc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    desc.BindFlags = D3D_BIND_DEPTH_STENCIL;
+    R_CHK(pDevice->CreateTexture2D(&desc, NULL, &texture));
+    R_CHK(pDevice->CreateDepthStencilView(texture, NULL, &pBaseZB));
+    _RELEASE(texture);
+
+    fill_vid_mode_list(this);
+    Msg("* [coop] map server: WARP device, no swap chain, %ux%u targets", size, size);
+}
+#endif // USE_DX11
+
 void CHW::DestroyDevice()
 {
     //	Destroy state managers
@@ -783,6 +926,9 @@ void CHW::DestroyDevice()
 
 #ifndef USE_DX11
     _RELEASE(HW.pDevice1);
+#endif
+#if defined(USE_DX11) && !defined(XR_PLATFORM_APPLE)
+    remove_device_lost_note(); // RayLink: before the device goes (a no-op for a device that never set it); на apple — staged
 #endif
     _SHOW_REF("DeviceREF:", HW.pDevice);
     _RELEASE(HW.pDevice);
@@ -979,6 +1125,38 @@ D3DFORMAT CHW::selectDepthStencil(D3DFORMAT fTarget)
 extern void GetMonitorResolution(u32& horizontal, u32& vertical);
 extern void GetMonitorPosition(int& x, int& y);
 
+// The size of a borderless or fullscreen swap chain: choose_video_mode over the saved vid_mode, the output's own modes
+// (vid_mode_token) and its desktop. A fullscreen size the output does not have takes the desktop and says so once per saved
+// size. psCurrentVidMode is not written: the player's file keeps the size the player chose until the player picks another.
+static coop::device::video_mode screen_video_mode(IDXGIOutput* output)
+{
+    const coop::device::video_mode saved{psCurrentVidMode[0], psCurrentVidMode[1]};
+    xr_vector<coop::device::video_mode> listed;
+    for (const xr_token* token = vid_mode_token; token && token->name; ++token)
+    {
+        coop::device::video_mode mode{0, 0};
+        if (sscanf(token->name, "%ux%u", &mode.width, &mode.height) == 2)
+            listed.push_back(mode);
+    }
+    coop::device::video_mode desktop{0, 0};
+    DXGI_OUTPUT_DESC desc;
+    if (output && SUCCEEDED(output->GetDesc(&desc)))
+    {
+        desktop.width = static_cast<unsigned>(desc.DesktopCoordinates.right - desc.DesktopCoordinates.left);
+        desktop.height = static_cast<unsigned>(desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top);
+    }
+    const coop::device::video_mode_choice choice = coop::device::choose_video_mode(static_cast<int>(g_screenmode), saved,
+        listed.empty() ? nullptr : listed.data(), static_cast<unsigned>(listed.size()), desktop);
+    static coop::device::video_mode reported{0, 0};
+    if (choice.desktop_instead && (reported.width != saved.width || reported.height != saved.height))
+    {
+        reported = saved;
+        Msg("! [render] vid_mode %ux%u not supported, using the desktop mode %ux%u", saved.width, saved.height,
+            choice.mode.width, choice.mode.height);
+    }
+    return choice.mode;
+}
+
 void CHW::selectResolution(u32& dwWidth, u32& dwHeight, BOOL bWindowed)
 {
     fill_vid_mode_list(this);
@@ -1011,26 +1189,12 @@ void CHW::selectResolution(u32& dwWidth, u32& dwHeight, BOOL bWindowed)
 		dwHeight = clientRect.bottom;
 #endif
 	}
-	else if (g_screenmode == 1)
-	{
-		dwWidth = psCurrentVidMode[0];
-		dwHeight = psCurrentVidMode[1];
-	}
 	else
-    {
-        string64 buff;
-        xr_sprintf(buff, sizeof(buff), "%dx%d", psCurrentVidMode[0], psCurrentVidMode[1]);
-
-		if (_ParseItem(buff, vid_mode_token) == u32(-1)) //not found
-        {
-			//select safe
-            xr_sprintf(buff, sizeof(buff), "vid_mode %s", vid_mode_token[0].name);
-            Console->Execute(buff);
-        }
-
-		dwWidth = psCurrentVidMode[0];
-        dwHeight = psCurrentVidMode[1];
-    }
+	{
+		const coop::device::video_mode mode = screen_video_mode(m_pOutput);
+		dwWidth = mode.width;
+		dwHeight = mode.height;
+	}
 }
 
 //	TODO: DX10: check if we need these
@@ -1125,6 +1289,24 @@ extern bool use_reshade;
 extern bool init_reshade();
 extern void unregister_reshade();
 
+#ifdef USE_DX11
+// Anomaly Coop: ResizeBuffers refuses while the pipeline still holds a view of the back buffer, and its answer was not read: GetBuffer in
+// UpdateViews then ended the game on Alt-Tab (R_CHK, DXGI_ERROR_INVALID_CALL, a fullscreen game on two monitors).
+template <class Chain, class Context>
+static void resize_back_buffers(Chain* chain, Context* context, const DXGI_SWAP_CHAIN_DESC1& cd, UINT flags)
+{
+    HRESULT hr = chain->ResizeBuffers(cd.BufferCount, cd.Width, cd.Height, cd.Format, flags);
+    for (int i = 0; FAILED(hr) && i < 3; ++i)
+    {
+        Msg("! ResizeBuffers failed: 0x%08x, the pipeline lets go of the back buffer, try %d", u32(hr), i + 1);
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        context->Flush();
+        Sleep(100);
+        hr = chain->ResizeBuffers(cd.BufferCount, cd.Width, cd.Height, cd.Format, flags);
+    }
+}
+#endif
+
 void CHW::OnAppActivate()
 {
 #if defined(USE_DX11)
@@ -1159,12 +1341,7 @@ void CHW::OnAppActivate()
             flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
         }
 
-        m_pSwapChain->ResizeBuffers(
-            cd.BufferCount,
-            cd.Width,
-            cd.Height,
-            cd.Format,
-            flags);
+        resize_back_buffers(m_pSwapChain, pContext, cd, flags);
 
         UpdateViews();
 #endif
@@ -1206,12 +1383,7 @@ void CHW::OnAppDeactivate()
             flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
         }
 
-        m_pSwapChain->ResizeBuffers(
-            cd.BufferCount,
-            cd.Width,
-            cd.Height,
-            cd.Format,
-            flags);
+        resize_back_buffers(m_pSwapChain, pContext, cd, flags);
 
         UpdateViews();
 #endif
@@ -1422,18 +1594,20 @@ void fill_vid_mode_list(CHW* _hw)
 	xr_vector<LPCSTR> _tmp;
     xr_vector<DXGI_MODE_DESC> modes;
 
-    VERIFY(_hw->m_pOutput);
-
 	UINT num = 0;
 	DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	UINT flags = 0;
 
-    // Get the number of display modes available
-	_hw->m_pOutput->GetDisplayModeList(format, flags, &num, 0);
+	// coop: a server's process has no display output (CHW::CreateDevice): its list is empty, still allocated and terminated
+	if (_hw->m_pOutput)
+	{
+		// Get the number of display modes available
+		_hw->m_pOutput->GetDisplayModeList(format, flags, &num, 0);
 
-    // Get the list of display modes
-	modes.resize(num);
-	_hw->m_pOutput->GetDisplayModeList(format, flags, &num, &modes.front());
+		// Get the list of display modes
+		modes.resize(num);
+		_hw->m_pOutput->GetDisplayModeList(format, flags, &num, &modes.front());
+	}
 
 	for (u32 i = 0; i < num; ++i)
 	{

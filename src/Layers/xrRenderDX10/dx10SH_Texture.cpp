@@ -427,6 +427,15 @@ void CTexture::Load()
 		return;
 	}
 
+	// Anomaly Coop: a map server loads no texture. The guard of the old path (xrRender/SH_Texture.cpp) was never brought here.
+	// apple (M3-C, R3): flags.bLoading не существует в этой apple-версии класса (асинхронная загрузка b73 сюда не перенесена).
+	if (g_dedicated_server)
+	{
+		PostLoad();
+		flags.bLoaded = true;
+		return;
+	}
+
 	Preload();
 
 	bool bCreateView = true;

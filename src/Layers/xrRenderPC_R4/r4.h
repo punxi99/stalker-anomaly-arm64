@@ -151,6 +151,7 @@ public:
 	bool is_sun();
 	// Sector detection and visibility
 	CSector* pLastSector;
+	CSector* pOutdoorSector; // Anomaly Coop: the largest sector with a visual (r4_loader.cpp)
 	Fvector vLastCameraPos;
 	u32 uLastLTRACK;
 	xr_vector<IRender_Portal*> Portals;
