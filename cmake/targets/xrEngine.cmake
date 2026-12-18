@@ -40,6 +40,21 @@ list(APPEND xrengine_sources
     "${ANOMALY_SRC_DIR}/xrEngine/xr_graphics_profile.cpp"
 )
 
+# RayLink game-layer additions (M3-B, groups R4/R5 of docs/m0-diff-map.md). Behind RAYLINK_GAME (declared with the
+# same meaning in src/xrCore/CMakeLists.txt) so the single-player build is untouched. Only what compiles today goes
+# into the target: coop_steam_process.cpp (dlopen Steam flat API) and coop_host_console.cpp (POSIX terminal console).
+# Staged but NOT compiled until the RayLink engine hooks merge (R3): EngineThreading.cpp (Device.secondary_tasks /
+# ParticleWorkerCallback / seqParallelRender, xrGame script_sound_deferred.h), coop_server_process.cpp (g_coop_dedicated,
+# Core.ParamsData, Debug.set_silent_fatal, psSoundSilent), renderdoc_integration.cpp (Win32 loader + ParamsData hooks).
+# Header-only R5 files (coop_process.h, sheduler_viewers.h, cursor_policy.h, font_family_rules.h, ui_size_policy.h,
+# coop_motion_library.h, renderdoc_*.h, srv/coop_host_console.h) reach consumers through include paths.
+if(RAYLINK_GAME)
+    list(APPEND xrengine_sources
+        "${ANOMALY_SRC_DIR}/xrEngine/hostplay/coop_steam_process.cpp"
+        "${ANOMALY_SRC_DIR}/xrEngine/srv/coop_host_console.cpp"
+    )
+endif()
+
 # Third-party code xrEngine compiles itself (the Windows solution has imgui.vcxproj and giflib.vcxproj). Dear ImGui
 # without its DX9/DX10 backends: the renderer draws it through the stock DX11 backend, which runs on the Metal shim. imconfig.h routes IM_ASSERT to the engine log, so it takes the
 # engine include configuration.
@@ -59,6 +74,7 @@ anomaly_add_module(xrEngine
         "${ANOMALY_SRC_DIR}/xrEngine"
         "${ANOMALY_SRC_DIR}/3rd party/imgui"
         "${ANOMALY_SRC_DIR}/3rd party/giflib"
+        "${ANOMALY_SRC_DIR}/xrCoop"     # coop_*_rules.h, coop_line_writer.h (srv console, M3-B)
     DEFINES ${xrengine_defines}
     LINK luabind Anomaly::Lua OpenAL::OpenAL Vorbis::vorbis Ogg::ogg Theora::theora
          xrAPI xrCDB xrSound xrNetServer xrParticles xrPhysics xrXMLParser lua_extensions
