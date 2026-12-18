@@ -67,4 +67,12 @@ if(XRCOOP_STANDALONE)
     add_executable(coop_smoke tests/smoke_main.cpp)
     target_link_libraries(coop_smoke PRIVATE xrCoop_core)
     add_test(NAME coop_smoke COMMAND coop_smoke)
+
+    # M1-B (NET-02): two separate OS processes exchange protocol-37 messages over ENet loopback.
+    add_executable(coop_node_pair tests/pair_main.cpp)
+    target_link_libraries(coop_node_pair PRIVATE xrCoop_core)
+    add_test(NAME coop_m1b_pair
+        COMMAND /bin/sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_m1b_pair.sh")
+    set_tests_properties(coop_m1b_pair PROPERTIES
+        ENVIRONMENT "M1B_BIN=$<TARGET_FILE:coop_node_pair>;M1B_PORT=44197")
 endif()
