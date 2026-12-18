@@ -6,6 +6,7 @@
 #include "SoundRender_Core.h"
 #include "SoundRender_Source.h"
 #include "SoundRender_Emitter.h"
+#include "SoundRender_downmix.h" // Anomaly Coop: sm_Mono3D
 
 #include "NotificationClient.h"
 
@@ -26,16 +27,24 @@ float psSoundMaxAIDistanceMultiplier = 1.0f;
 float psSoundVMusic = 1.f;
 float psSoundVMusicFactor = 1.f;
 int psSoundCacheSizeMB = 256;
+bool psSoundSilent = false;
 
 float snd_efx_environment_change_time = 1.66f;
 
 CSoundRender_Core* SoundRender = nullptr;
 CSound_manager_interface* Sound = nullptr;
 
+// Anomaly Coop: nothing is decoded without a device: the cache only gives the sources' tables their line size.
+static u32 cache_size_kb()
+{
+	return u32(psSoundSilent ? 1 : psSoundCacheSizeMB) * 1024;
+}
+
 CSoundRender_Core::CSoundRender_Core()
 {
 	bPresent = FALSE;
 	bUserEnvironment = FALSE;
+	m_is_supported = false; // Anomaly Coop: LoadEffect says, and a silent core never calls it
 	geom_MODEL = NULL;
 	geom_ENV = NULL;
 	geom_SOM = NULL;
@@ -78,7 +87,7 @@ void CSoundRender_Core::_initialize(int stage)
 
 	// Cache
 	cache_bytes_per_line = (sdef_target_block / 8) * 276400 / 1000;
-	cache.initialize(psSoundCacheSizeMB * 1024, cache_bytes_per_line);
+	cache.initialize(cache_size_kb(), cache_bytes_per_line);
 
 	bReady = TRUE;
 
@@ -164,7 +173,7 @@ void CSoundRender_Core::env_unload()
 void CSoundRender_Core::_restart()
 {
 	cache.destroy();
-	cache.initialize(psSoundCacheSizeMB * 1024, cache_bytes_per_line);
+	cache.initialize(cache_size_kb(), cache_bytes_per_line);
 	env_apply();
 }
 
@@ -336,14 +345,28 @@ void CSoundRender_Core::clone(ref_sound& S, const ref_sound& from, esound_type s
 }
 
 
+// Anomaly Coop: sm_Mono3D (TZ R59), the same in play, play_no_feedback and play_at_pos. A new emitter latches whether its
+// stereo source is mixed down to mono; a replay of a running one keeps its mode. Flat as in stock (sm_2D, or a stereo source)
+// unless the emitter mixes down. Without sm_Mono3D both answers are the stock ones.
+static void latch_mono3d(CSoundRender_Emitter* E, const ref_sound& S, u32 flags)
+{
+	E->bMono3D = sound_downmix::starts_downmixed(!!(flags & sm_2D), !!(flags & sm_Mono3D), S._handle()->channels_num());
+}
+
+static bool plays_flat(ref_sound& S, u32 flags)
+{
+	return sound_downmix::plays_flat(!!(flags & sm_2D), S._handle()->channels_num(),
+	                                 ((CSoundRender_Emitter*)S._feedback())->bMono3D);
+}
+
 void CSoundRender_Core::play(ref_sound& S, CObject* O, u32 flags, float delay)
 {
 	if (!bPresent || (0==S._handle())) return;
 	S._p->g_object = O;
 	if (S._feedback()) ((CSoundRender_Emitter*)S._feedback())->rewind();
-	else i_play(&S, flags & sm_Looped, delay);
+	else latch_mono3d(i_play(&S, flags & sm_Looped, delay), S, flags); // Anomaly Coop: sm_Mono3D
 
-	if ((flags & sm_2D) || (S._handle()->channels_num() == 2))
+	if (plays_flat(S, flags)) // Anomaly Coop: stock (flags & sm_2D) || channels_num() == 2, unless mixed down (sm_Mono3D)
 		S._feedback()->switch_to_2D();
 
 	if (flags & sm_Intro)
@@ -365,9 +388,9 @@ void CSoundRender_Core::play_no_feedback(ref_sound& S, CObject* O, u32 flags, fl
 	S._p->fn_attached[0] = orig->fn_attached[0];
 	S._p->fn_attached[1] = orig->fn_attached[1];
 
-	i_play(&S, flags & sm_Looped, delay);
+	latch_mono3d(i_play(&S, flags & sm_Looped, delay), S, flags); // Anomaly Coop: sm_Mono3D
 
-	if (flags & sm_2D || S._handle()->channels_num() == 2)
+	if (plays_flat(S, flags)) // Anomaly Coop: stock flags & sm_2D || channels_num() == 2, unless mixed down (sm_Mono3D)
 		S._feedback()->switch_to_2D();
 
 	if (flags & sm_Intro)
@@ -387,10 +410,10 @@ void CSoundRender_Core::play_at_pos(ref_sound& S, CObject* O, const Fvector &pos
 	if (!bPresent || (0 == S._handle())) return;
 	S._p->g_object = O;
 	if (S._feedback()) ((CSoundRender_Emitter*)S._feedback())->rewind();
-	else i_play(&S, flags & sm_Looped, delay);
+	else latch_mono3d(i_play(&S, flags & sm_Looped, delay), S, flags); // Anomaly Coop: sm_Mono3D, before set_position
 
 	S._feedback()->set_position(pos);
-	if ((flags & sm_2D) || (S._handle()->channels_num() == 2))
+	if (plays_flat(S, flags)) // Anomaly Coop: stock (flags & sm_2D) || channels_num() == 2, unless mixed down (sm_Mono3D)
 		S._feedback()->switch_to_2D();
 
 	if (flags & sm_Intro)

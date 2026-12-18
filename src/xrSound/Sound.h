@@ -44,6 +44,9 @@ XRSOUND_API extern int psSoundTargets;
 XRSOUND_API extern float snd_efx_environment_change_time;
 XRSOUND_API extern float psSpeedOfSound;
 XRSOUND_API extern int psSoundCacheSizeMB;
+// Anomaly Coop: a map server. Set before CSound_manager_interface::_create. No device and nothing decoded, but the sounds are there as
+// always: a source knows its file and its length, an emitter runs by the clock and tells the objects around it (SoundRender_CoreA.cpp).
+XRSOUND_API extern bool psSoundSilent;
 XRSOUND_API extern xr_token* snd_devices_token;
 XRSOUND_API extern xr_string snd_device_name;
 
@@ -107,6 +110,10 @@ enum
 	sm_2D = (1ul << 1ul),
 	//!< 2D mode
 	sm_Intro = (1ul << 2ul), //!< Only for music and video
+	// Anomaly Coop: a stereo source plays positional (3D), mixed down to mono as it streams (TZ R59): OpenAL places only mono
+	// buffers. Only on request: without the bit a stereo source plays flat as in stock. Ignored by mono sources and under
+	// sm_2D. Latched when the emitter starts. Lua: sound_object.mono3d. Rules: xrSound/SoundRender_downmix.h.
+	sm_Mono3D = (1ul << 3ul),
 	sm_forcedword = u32(-1),
 };
 
@@ -334,6 +341,8 @@ public:
 	virtual void stop(BOOL bDeffered) = 0;
 	virtual const CSound_params* get_params() = 0;
 	virtual u32 play_time() = 0;
+	// Initial offset only, before the first sound update (co-op late join). Existing sounds start at zero.
+	virtual void set_start_position(float seconds) = 0;
 };
 
 /// definition (Sound Stream Interface)
