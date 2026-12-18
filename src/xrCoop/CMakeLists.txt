@@ -75,4 +75,17 @@ if(XRCOOP_STANDALONE)
         COMMAND /bin/sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_m1b_pair.sh")
     set_tests_properties(coop_m1b_pair PROPERTIES
         ENVIRONMENT "M1B_BIN=$<TARGET_FILE:coop_node_pair>;M1B_PORT=44197")
+
+    # Wire-format golden tests (T01, from tests-staging / ChatGPT astra): byte-exact message
+    # encoding and the NET-01 manifest hash regression. asserts must stay on in Release,
+    # so NDEBUG is undefed for these targets only.
+    add_executable(coop_test_wire tests/test_wire_serialization.cpp)
+    target_link_libraries(coop_test_wire PRIVATE xrCoop_core)
+    target_compile_options(coop_test_wire PRIVATE $<$<CXX_COMPILER_ID:AppleClang,Clang,GNU>:-UNDEBUG>)
+    add_test(NAME coop_test_wire COMMAND coop_test_wire)
+
+    add_executable(coop_test_manifest tests/test_manifest_hash.cpp)
+    target_link_libraries(coop_test_manifest PRIVATE xrCoop_core)
+    target_compile_options(coop_test_manifest PRIVATE $<$<CXX_COMPILER_ID:AppleClang,Clang,GNU>:-UNDEBUG>)
+    add_test(NAME coop_test_manifest COMMAND coop_test_manifest)
 endif()
