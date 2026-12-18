@@ -16,6 +16,9 @@
 #include "script_storage.h"
 #include <unordered_map>
 #include <set>
+#include <luabind/class_info.hpp>
+#include "coop/coop_lua_errors.h" // coop: Lua errors survived in a co-op session (resolves as xrGame/coop/coop_lua_errors.h)
+#include "script_file_rules.h" // coop: an empty script file is no module
 
 #ifdef USE_DEBUGGER
 #	ifndef USE_LUA_STUDIO
@@ -235,14 +238,21 @@ void CScriptEngine::lua_error(lua_State* L)
 #endif
 }
 
+// coop: how many times lua_error_not_crash met each Lua line in this Lua state (the limiter of its log)
+static std::unordered_map<std::string, u32> s_not_crash_seen;
+// The scripts' handler is running (it may touch a destroyed object itself and come back: one call at a time)
+static thread_local bool s_in_not_crash_handler = false;
+
 extern BOOL lua_busy_hands_debug;
 void CScriptEngine::lua_error_not_crash(lua_State* L)
 {
     if (!lua_busy_hands_debug)
         return;
 
-    ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "[BusyHandsDebug] Runtime Error");
-    auto stack = get_lua_stack(ai().script_engine().lua());
+    // coop: the stack of L, the state the error is in (a coroutine is not the main state; the main state's stack was
+    // printed before), and what is on top of L; the text is an argument, never a format, and cut to 2000 characters (Msg
+    // drops a whole line longer than its 4096 buffer)
+    auto stack = get_lua_stack(L);
 
     xr_string lua_error_line = "";
     for (auto const& s : stack)
@@ -254,18 +264,65 @@ void CScriptEngine::lua_error_not_crash(lua_State* L)
         }
     }
 
+    // coop: under a Lua pcall() the call after "Accessing destroyed object" is an error (lj_err.c) and the script goes
+    // on, so one that keeps a destroyed object comes here on every frame. A Lua line is written 3 times and then every
+    // 1000th time. The line is counted without its depth in the stack; 512 different lines start the count again (a
+    // new one is never silent), and so does every new Lua state (CScriptEngine::init).
+    // The scripts' own handler (_G.COnLuaBindFatalError) is called every time, the log limit does not apply to it: one
+    // failing call comes here three times (SafeWrap, luabind's catch, SafeWrap of the repeated call), and a handler
+    // skipped with the log would give no "Busy Hands" window and no temporary save after a reload.
+    bool quiet = false;
+    {
+        const size_t from = lua_error_line.find("[Lua]");
+        const std::string key(from == xr_string::npos ? lua_error_line.c_str() : lua_error_line.c_str() + from);
+        if (s_not_crash_seen.size() >= 512 && s_not_crash_seen.find(key) == s_not_crash_seen.end())
+            s_not_crash_seen.clear();
+        const u32 n = ++s_not_crash_seen[key];
+        quiet = n > 3 && n % 1000 != 0;
+        if (n > 3 && !quiet)
+            Msg("! LUA error [BusyHandsDebug]: the %u-th time at this line", n);
+    }
+
+    if (!quiet)
+    {
+        ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "[BusyHandsDebug] Runtime Error");
+        const int top_type = lua_type(L, -1);
+        if (top_type == LUA_TSTRING)
+            Msg("! LUA error [BusyHandsDebug] top of the stack: string: %.2000s", lua_tostring(L, -1));
+        else
+            Msg("! LUA error [BusyHandsDebug] top of the stack: %s", lua_typename(L, top_type));
+
+        // coop: in the log too: script_log goes nowhere in a release, the launcher's reports read "LUA error"
+        Msg("! LUA error [BusyHandsDebug]: %s", lua_error_line.c_str());
+        for (auto const& s : stack)
+            Msg("!   %s", s.c_str());
+    }
+
+    if (s_in_not_crash_handler)
+        return;
+    s_in_not_crash_handler = true;
     ::luabind::functor<void> funct;
     if (ai().script_engine().functor("_G.COnLuaBindFatalError", funct))
         funct(lua_error_line.c_str());
+    s_in_not_crash_handler = false;
 }
 
 void printLuaStack()
 {
+	// coop: the crash handlers call it in the end of the process too, after clean_game_globals deleted the AI space:
+	// ai() would build a new one there, with a script engine that loads the scripts through an FS that is gone
+	if (!g_ai_space)
+		return;
 	ai().script_engine().print_stack();
 }
 
 int CScriptEngine::lua_pcall_failed(lua_State* L)
 {
+	// coop: in a co-op session (coop_lua_errors 1) the error is logged here, while its stack still exists,
+	// and survived: the error goes back as the result and the call proxy returns a safe value (coop/coop_lua_errors.h)
+	if (coop::lua_errors::on_pcall_error(L))
+		return 1;
+
 	ai().script_engine().print_stack();
 	print_output(L, "", LUA_ERRRUN);
 	ai().script_engine().on_error(L);
@@ -316,6 +373,8 @@ void CScriptEngine::setup_callbacks()
 #if !XRAY_EXCEPTIONS
 		::luabind::set_error_callback(CScriptEngine::lua_error);
         ::luabind::set_error_callback_not_crash(CScriptEngine::lua_error_not_crash);
+		::luabind::set_error_survive_callback(coop::lua_errors::take_token); // coop: a Lua error survived in a session
+		::luabind::set_not_object_is_error(coop::lua_errors::survive_now); // coop: in a session a value that is no C++ object is a Lua error, survived
 #endif
 
 		::luabind::set_pcall_callback(CScriptEngine::lua_pcall_failed);
@@ -377,6 +436,9 @@ void CScriptEngine::init()
         m_lua_studio_world->remove		(lua());
 #endif // #ifdef USE_LUA_STUDIO
 
+	s_not_crash_seen.clear(); // coop: the log limiter of lua_error_not_crash counts per Lua state
+	s_in_not_crash_handler = false; // and a handler call that was left by a fault does not block the new state
+
 	CScriptStorage::reinit();
 
 #ifdef USE_LUA_STUDIO
@@ -396,6 +458,7 @@ void CScriptEngine::init()
 #endif // #ifdef USE_LUA_STUDIO
 
 	::luabind::open(lua());
+	::luabind::bind_class_info(lua()); // coop: class_info for the Lua errors survived in a co-op session
 	setup_callbacks();
 	export_classes(lua());
 	setup_auto_load();
@@ -493,8 +556,17 @@ void CScriptEngine::process_file_if_exists(LPCSTR file_name, bool warn_if_not_ex
 	if (m_reload_modules || (*file_name && !namespace_loaded(file_name)))
 	{
 		FS.update_path(S, "$game_scripts$", strconcat(sizeof(S1), S1, file_name, ".script"));
-		if (!warn_if_not_exist && !FS.exist(S))
+		// coop: a script of zero bytes is how a mod pack removes a module (axr_main skips such files); asked for by name,
+		// it is no module, like a missing file. The size is read under the FS guard (-1: no such file).
+		const int script_size = FS.file_length(S);
+		if (!warn_if_not_exist && (script_size < 0 || !script_file_rules::is_module(u32(script_size))))
 		{
+			if (script_size == 0)
+			{
+				// Once per name (add_no_file below): which empty module was asked for, and by whom.
+				Msg("! [coop] empty script %s defines no module. Requested by:", S1);
+				print_stack();
+			}
 #ifdef DEBUG
 #	ifndef XRSE_FACTORY_EXPORTS
             if (psAI_Flags.test(aiNilObjectAccess))

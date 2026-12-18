@@ -12,6 +12,7 @@
 #include "string_table.h"
 #include "script_engine.h"
 #include "ai_space.h"
+#include "../xrCore/raylink_version.h"
 
 using namespace luabind;
 
@@ -35,23 +36,15 @@ CScriptIniFile* reload_system_ini()
 void section_for_each(CScriptIniFile* self, ::luabind::functor<bool> functor)
 {
 	typedef CInifile::Root sections_type;
-	sections_type& sections = self->sections();
-
-	// the functor can remove sections so walk a copy of the section list and skip whatever it removed
-	xr_vector<shared_str> names;
-	names.reserve(sections.size());
+	// coop: read through the const object. The non-const sections() gives the object's own copy for a write, and scripts
+	// walk system_ini() with this: it would take its own copy of system.ltx just to be read.
+	const sections_type& sections = static_cast<const CInifile*>(self)->sections();
 
 	sections_type::const_iterator i = sections.begin();
 	sections_type::const_iterator e = sections.end();
 	for (; i != e; ++i)
-		names.push_back((*i).Name);
-
-	for (const shared_str& name : names)
 	{
-		if (!self->section_exist((LPCSTR)name.c_str()))
-			continue;
-
-		if (functor((LPCSTR)name.c_str()) == true)
+		if (functor((LPCSTR)(*i).Name.c_str()) == true)
 			return;
 	}
 }
@@ -134,9 +127,22 @@ int get_modded_exes_version() {
 	return result;
 }
 
+// coop: the name of this exe build starts with the engine's ("RayLink Engine b28 (Modded Exes MT-TEST)"). The
+// modded exes flavour stays in it: scripts detect the MT variant by find("MT") (modded_exes_migration.script applies
+// the MT console defaults that way). The version number functions above stay as they are: mods compare
+// MODDED_EXES_VERSION to enable features.
 LPCSTR get_modded_exes_name() {
-	shared_str result = "Modded Exes";
-	return result.c_str();
+	return RAYLINK_ENGINE_VERSION " (Modded Exes MT-TEST)";
+}
+
+// coop: for scripts. raylink_engine_version() = "RayLink Engine b28" (or "RayLink Engine dev"),
+// raylink_engine_build() = "28" (or "dev" for a development build).
+LPCSTR raylink_engine_version() {
+	return RAYLINK_ENGINE_VERSION;
+}
+
+LPCSTR raylink_engine_build() {
+	return RAYLINK_BUILD > 0 ? RAYLINK_STRINGIZE(RAYLINK_BUILD) : "dev";
 }
 
 // demonized: get modded exes version
@@ -234,6 +240,10 @@ void CScriptIniFile::script_register(lua_State* L)
 		// demonized: get modded exes version
 		def("get_modded_exes_version", &get_modded_exes_version),
 		def("get_modded_exes_name", &get_modded_exes_name),
+
+		// coop: which engine runs the game
+		def("raylink_engine_version", &raylink_engine_version),
+		def("raylink_engine_build", &raylink_engine_build),
 
 		// demonized: get translation strings table
 		def("get_string_table", &get_string_table)
