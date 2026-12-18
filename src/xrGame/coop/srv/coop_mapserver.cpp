@@ -29,10 +29,175 @@
 #include <cstdio>
 #include <map>
 #include <memory>
-#include <psapi.h>
 #include <string>
 
+#ifdef _WIN32
+#include <psapi.h>
 #pragma comment(lib, "psapi.lib")
+#else
+#include "../coop_platform_win32.h" // GetProcessMemoryInfo/FindFirstFileA/CopyFileA/...: POSIX/Mach shims off Windows (M3-A)
+
+#include <sys/wait.h> // the map server is a child process of this one: waitpid stands in for the process handles
+#include <signal.h>
+#include <spawn.h>
+#include <unistd.h>
+#include <mach-o/dyld.h> // _NSGetExecutablePath: the exe this process runs, what a map server is started from
+
+#include <mutex>
+#include <cerrno>
+#include <vector>
+#endif
+
+#if !defined(_WIN32)
+// The POSIX stand-in of the process management (the Windows side keeps CreateProcess/WaitForSingleObject and the Job
+// object). A map server is a child process of this one (the same exe, fork/exec through posix_spawn); its "handle" is
+// the pid. A pid may be reaped once, while both the world server's frame (watch_process, sweep_gone) and the first
+// crash log's copy (LogCopy::process) wait for it, so every end is recorded here, once, and everybody reads it from
+// the table. The Job object's KILL_ON_JOB_CLOSE: nothing the host started outlives the host (an atexit kill-all).
+namespace coopwin32
+{
+struct ChildExit
+{
+	bool ended = false;
+	u32 code = 0;
+};
+
+inline std::map<pid_t, ChildExit>& children()
+{
+	static std::map<pid_t, ChildExit> table;
+	return table;
+}
+
+inline std::mutex& children_mutex() { static std::mutex m; return m; }
+
+inline void kill_all_children()
+{
+	std::lock_guard<std::mutex> guard(children_mutex());
+	for (const auto& child : children())
+		if (!child.second.ended)
+			::kill(child.first, SIGKILL);
+}
+
+inline void remember_child(pid_t pid)
+{
+	static bool registered = false;
+	{
+		std::lock_guard<std::mutex> guard(children_mutex());
+		children()[pid] = ChildExit();
+	}
+	if (!registered)
+	{
+		registered = true; // once per process: the ends of every map server this one started
+		std::atexit(kill_all_children);
+	}
+}
+
+// True when the child has ended; its exit code (the engine's own 1/3, or a fault code for a crash, as on Windows) is
+// recorded and given back through `code_out`. wait_ms 0 polls, as WaitForSingleObject(handle, 0) did.
+inline bool child_wait(pid_t pid, u32 wait_ms, u32* code_out = nullptr)
+{
+	u64 waited = 0;
+	for (;;)
+	{
+		{
+			std::lock_guard<std::mutex> guard(children_mutex());
+			const auto it = children().find(pid);
+			if (it == children().end())
+				return true; // not ours (or already forgotten): nothing to wait for
+			if (it->second.ended)
+			{
+				if (code_out)
+					*code_out = it->second.code;
+				return true;
+			}
+		}
+		int status = 0;
+		const pid_t reaped = ::waitpid(pid, &status, WNOHANG);
+		if (reaped == pid)
+		{
+			// a fault keeps the shape of the Windows codes: "not 1 and not 3", and the log line says 0x…, so a signal
+			// goes out as 0xC0000000 + the signal number (0xC0000005, the access violation, keeps standing for a crash)
+			const u32 code = WIFEXITED(status) ? u32(WEXITSTATUS(status)) : u32(0xC0000000u + WTERMSIG(status));
+			std::lock_guard<std::mutex> guard(children_mutex());
+			const auto it = children().find(pid);
+			if (it != children().end())
+			{
+				it->second.ended = true;
+				it->second.code = code;
+			}
+			if (code_out)
+				*code_out = code;
+			return true;
+		}
+		if (reaped < 0 && errno != EINTR)
+		{
+			// no such child: reaped outside this table (a build that mixes both worlds, or a fork without remember_child);
+			// treat as ended with an unknown code, so no waiter hangs on it
+			std::lock_guard<std::mutex> guard(children_mutex());
+			const auto it = children().find(pid);
+			if (it != children().end())
+			{
+				it->second.ended = true;
+				it->second.code = 0;
+			}
+			if (code_out)
+				*code_out = 0;
+			return true;
+		}
+		if (wait_ms == 0 || waited >= wait_ms)
+			return false;
+		::usleep(1000);
+		++waited;
+	}
+}
+
+// The Windows way to start a copy of the exe: the command line (quoted exe, then the tail) is split the way
+// CreateProcessA would have read it (double quotes; the tails this layer builds quote only paths), and posix_spawn
+// starts it as this process's child.
+inline bool spawn_self(const std::string& exe_and_tail, pid_t& pid_out)
+{
+	std::vector<std::string> tokens;
+	std::string token;
+	bool quoted = false;
+	for (const char c : exe_and_tail)
+	{
+		if (c == '"')
+			quoted = !quoted;
+		else if ((c == ' ' || c == '\t') && !quoted)
+		{
+			if (!token.empty())
+			{
+				tokens.push_back(std::move(token));
+				token.clear();
+			}
+		}
+		else
+			token.push_back(c);
+	}
+	if (!token.empty())
+		tokens.push_back(std::move(token));
+	if (tokens.empty())
+		return false;
+	std::vector<char*> argv;
+	argv.reserve(tokens.size() + 1);
+	for (const std::string& t : tokens)
+		argv.push_back(const_cast<char*>(t.c_str()));
+	argv.push_back(nullptr);
+	pid_t pid = -1;
+	posix_spawnattr_t attr;
+	bool ok = posix_spawnattr_init(&attr) == 0;
+	if (ok)
+		ok = posix_spawnp(&pid, argv[0], nullptr, &attr, argv.data(), environ) == 0;
+	posix_spawnattr_destroy(&attr);
+	if (ok)
+	{
+		remember_child(pid);
+		pid_out = pid;
+	}
+	return ok;
+}
+} // namespace coopwin32
+#endif // !_WIN32
 
 // See coop_mapserver.h.
 
@@ -72,7 +237,11 @@ struct LogCopy
 	u16 level = 0;
 	u32 k = 0; // the number of the map server whose log it is
 	std::string from, to, folder, stem; // the log, its copy, the copy's folder (logs\old), the log's stem (the older copies pruned)
+#ifdef _WIN32
 	HANDLE process = nullptr; // the copy's own handle of the dead process (nullptr: it had ended), closed by the copy
+#else
+	pid_t process = -1; // the copy's own pid of the dead process (-1: it had ended), ended or not by child_wait
+#endif
 	DWORD error = 0; // why it was not kept
 	bool before_exit = false; // the process was still there after the wait: copied all the same
 	std::atomic<int> state{kCopying}; // set last, by the copy: from then on the fields above are the frame's to read
@@ -83,7 +252,11 @@ struct LogCopy
 struct Gone
 {
 	u32 k = 0;
+#ifdef _WIN32
 	HANDLE process = nullptr; // until it has ended, at most log_keep::kExitWaitMs (sweep_gone)
+#else
+	pid_t process = -1; // until it has ended, at most log_keep::kExitWaitMs (sweep_gone)
+#endif
 	u64 since = 0; // when it was ended or died (the session clock)
 	std::shared_ptr<LogCopy> copy; // the copy of its log, until the frame has said how it went
 	HANDLE thread = nullptr; // the copy's thread (nullptr: the frame made the copy itself)
@@ -91,12 +264,23 @@ struct Gone
 
 constexpr DWORD kCopyAtEndMs = 2000; // a session's end waits this long at most for the copies still running
 
+// "a process is there": the none-value of the two forms differs (nullptr for a handle, -1 for a pid)
+#ifdef _WIN32
+inline bool process_present(HANDLE process) { return process != nullptr; }
+#else
+inline bool process_present(pid_t process) { return process != -1; }
+#endif
+
 struct Server
 {
 	levels::ServerLife life;
 	BridgeLink link; // the session's connection is this process's
 	u32 k = 0; // its number: fsgame_ms<k>.ltx, its slice of ids, bridge_peer(k)
+#ifdef _WIN32
 	HANDLE process = nullptr;
+#else
+	pid_t process = -1; // the child's pid (-1: none)
+#endif
 	u32 epoch = 0; // the world it was started for
 	wire::ServerState said = wire::ServerState::Loading;
 	wire::MapServerStateMsg last; // its last report
@@ -112,7 +296,9 @@ struct Host
 	std::map<u16, Server> servers; // by level
 	std::vector<PeerId> bridges; // Server::k of those that run (host_bridges)
 	std::vector<Gone> gone; // the processes on their way out (end_process) and the copies of first deaths' logs
+#ifdef _WIN32
 	HANDLE job = nullptr; // the processes end with this one, however it ends
+#endif
 	u32 started = 0, crashed = 0;
 	// The memory guard stops empty map servers when physical memory runs low (levels::memory_low).
 	// It also prevents map servers from starting when commit is low (xrCoop/srv/coop_levels_memory.h).
@@ -379,15 +565,23 @@ bool prepare_files(u32 k, std::string& fsltx)
 // process stays in g.gone until it is gone (sweep_gone), and the next start of its number waits for that (start_held).
 void end_process(Server& s)
 {
-	if (!s.process)
+	if (!process_present(s.process))
 		return;
+#ifdef _WIN32
 	TerminateProcess(s.process, 1);
+#else
+	::kill(s.process, SIGKILL); // the same "it ends now, however it is stuck": the table records the exit (child_wait)
+#endif
 	Gone d;
 	d.k = s.k;
 	d.process = s.process;
 	d.since = mgr().now_ms();
 	g.gone.push_back(std::move(d));
+#ifdef _WIN32
 	s.process = nullptr;
+#else
+	s.process = -1;
+#endif
 }
 
 bool launch(u16 level, Server& s, u32 epoch)
@@ -407,6 +601,7 @@ bool launch(u16 level, Server& s, u32 epoch)
 		return false;
 	world_part().issue_bridge(s.k, a.token);
 
+#ifdef _WIN32
 	char exe[MAX_PATH];
 	if (!GetModuleFileNameA(nullptr, exe, MAX_PATH))
 		return false;
@@ -425,9 +620,35 @@ bool launch(u16 level, Server& s, u32 epoch)
 	}
 	CloseHandle(pi.hThread);
 	s.process = pi.hProcess;
+#else
+	// the exe this process runs, native (the child must find it on disk; GetModuleFileName gives the engine's virtual
+	// form, which a path on disk is not)
+	char native[1024];
+	uint32_t native_size = sizeof(native);
+	if (_NSGetExecutablePath(native, &native_size) != 0)
+	{
+		::Msg("! [coop] map server: cannot start it for level %u: the exe path is too long", u32(level));
+		world_part().revoke_bridge(s.k);
+		return false;
+	}
+	char exe[1024];
+	if (!realpath(native, exe))
+		std::snprintf(exe, sizeof(exe), "%s", native);
+	const std::string line = std::string("\"") + exe + "\" " + command_tail(a, s.k, fsltx);
+	pid_t pid = -1;
+	// MO2's virtual files are a Windows mechanism; a macOS child inherits this one's environment by itself
+	if (!coopwin32::spawn_self(line, pid))
+	{
+		::Msg("! [coop] map server: cannot start it for level %u: error %lu", u32(level), u32(errno));
+		world_part().revoke_bridge(s.k);
+		return false;
+	}
+	s.process = pid;
+#endif
 	s.epoch = epoch;
 	s.said = wire::ServerState::Loading;
 	sync::host_begin_join(bridge_peer(s.k)); // what the world does from now on reaches it after its load
+#ifdef _WIN32
 	if (!g.job)
 	{
 		g.job = CreateJobObjectA(nullptr, nullptr);
@@ -439,8 +660,15 @@ bool launch(u16 level, Server& s, u32 epoch)
 	}
 	if (g.job)
 		AssignProcessToJobObject(g.job, s.process);
+#else
+	// the Job object's KILL_ON_JOB_CLOSE: the children do not outlive this process (coopwin32 registered the kill-all)
+#endif
 	++g.started;
+#ifdef _WIN32
 	::Msg("[coop] map server %u starts for level %u (%s, process %lu)", s.k, u32(level), fsltx.c_str(), pi.dwProcessId);
+#else
+	::Msg("[coop] map server %u starts for level %u (%s, process %ld)", s.k, u32(level), fsltx.c_str(), long(pid));
+#endif
 	return true;
 }
 
@@ -514,11 +742,17 @@ std::vector<std::string> log_names(const std::string& folder)
 // says how it went (tell_copy).
 void run_copy(LogCopy& c, DWORD wait_ms)
 {
-	if (c.process)
+	if (process_present(c.process))
 	{
+#ifdef _WIN32
 		c.before_exit = WaitForSingleObject(c.process, wait_ms) != WAIT_OBJECT_0;
 		CloseHandle(c.process);
 		c.process = nullptr;
+#else
+		u32 code = 0;
+		c.before_exit = !coopwin32::child_wait(c.process, wait_ms, &code); // false when it had not ended within the wait
+		c.process = -1;
+#endif
 	}
 	if (!CopyFileA(c.from.c_str(), c.to.c_str(), TRUE))
 	{
@@ -532,6 +766,7 @@ void run_copy(LogCopy& c, DWORD wait_ms)
 }
 
 // What the copy's thread is given: the copy, and this module, held while the thread runs (the game may let it go at its end).
+#ifdef _WIN32
 struct CopyStart
 {
 	std::shared_ptr<LogCopy> job;
@@ -567,6 +802,22 @@ HANDLE start_copy(const std::shared_ptr<LogCopy>& job)
 	run_copy(*job, log_keep::kExitWaitHereMs);
 	return nullptr;
 }
+#else
+// POSIX: the copy runs on a detached std::thread (the module pinning of the Windows branch is a dll-unload concern the
+// engine build does not have), and says how it went through the LogCopy the frame reads. With no thread the frame
+// copies itself, with a short wait for the process (one hitch, as the copy always was).
+void start_copy(const std::shared_ptr<LogCopy>& job)
+{
+	try
+	{
+		std::thread([job] { run_copy(*job, log_keep::kExitWaitMs); }).detach();
+	}
+	catch (...)
+	{
+		run_copy(*job, log_keep::kExitWaitHereMs); // no thread: the frame does it, as on Windows
+	}
+}
+#endif
 
 // One line for a copy that is done.
 void tell_copy(const LogCopy& c)
@@ -586,6 +837,7 @@ void sweep_gone(u64 now)
 	for (auto it = g.gone.begin(); it != g.gone.end();)
 	{
 		Gone& d = *it;
+#ifdef _WIN32
 		if (d.process)
 		{
 			const bool ended = WaitForSingleObject(d.process, 0) == WAIT_OBJECT_0;
@@ -598,15 +850,34 @@ void sweep_gone(u64 now)
 				d.process = nullptr;
 			}
 		}
+#else
+		if (d.process != -1)
+		{
+			const bool ended = coopwin32::child_wait(d.process, 0); // a poll: the table has the end once waitpid saw it
+			if (ended || now - _min(now, d.since) >= log_keep::kExitWaitMs)
+			{
+				if (!ended)
+					::Msg("[coop] map server %u: its process has not ended %u s after it was ended; the next start of its number goes on",
+					    d.k, log_keep::kExitWaitMs / 1000);
+				d.process = -1;
+			}
+		}
+#endif
 		if (d.copy && d.copy->state.load(std::memory_order_acquire) != LogCopy::kCopying)
 		{
 			tell_copy(*d.copy);
 			d.copy.reset();
+#ifdef _WIN32
 			if (d.thread)
 				CloseHandle(d.thread);
 			d.thread = nullptr;
+#endif
 		}
+#ifdef _WIN32
 		if (!d.process && !d.copy)
+#else
+		if (d.process == -1 && !d.copy)
+#endif
 			it = g.gone.erase(it);
 		else
 			++it;
@@ -618,7 +889,11 @@ void sweep_gone(u64 now)
 // (xrCoop/coop_log_keep.h first_crash_name; a copy, the launcher's report still reads the log where it is) once the process is gone,
 // on a thread of its own (run_copy); `dying` is the process being ended, nullptr for one that ended by itself. The name is chosen
 // here, so the give-up line of the series can name it. A log that cannot be kept stops nothing: one line says so.
+#ifdef _WIN32
 void keep_first_crash_log(u16 level, Server& s, u32 series, HANDLE dying)
+#else
+void keep_first_crash_log(u16 level, Server& s, u32 series, pid_t dying)
+#endif
 {
 	s.copy.reset();
 	s.log.keep(series, std::string());
@@ -657,16 +932,25 @@ void keep_first_crash_log(u16 level, Server& s, u32 series, HANDLE dying)
 	job->folder = folder;
 	job->stem = stem;
 	// the copy's own handle of the process: the frame lets its own go once the process has ended (sweep_gone)
+#ifdef _WIN32
 	if (dying && !DuplicateHandle(GetCurrentProcess(), dying, GetCurrentProcess(), &job->process, SYNCHRONIZE, FALSE, 0))
 		job->process = nullptr; // nothing to wait on: copied at once
+#else
+	job->process = dying; // a pid is its own "duplicate": the same child, waited on from the table (child_wait)
+#endif
 	s.log.keep(series, job->to);
 	s.copy = job;
 	// the next start of this number waits for the copy: the entry end_process made for this process, or one for a process that
 	// ended by itself
 	Gone* d = nullptr;
 	for (Gone& e : g.gone)
+#ifdef _WIN32
 		if (dying && e.process == dying)
 			d = &e;
+#else
+		if (dying != -1 && e.process == dying)
+			d = &e;
+#endif
 	if (!d)
 	{
 		g.gone.emplace_back();
@@ -675,7 +959,11 @@ void keep_first_crash_log(u16 level, Server& s, u32 series, HANDLE dying)
 		d->since = mgr().now_ms();
 	}
 	d->copy = job;
+#ifdef _WIN32
 	d->thread = start_copy(job);
+#else
+	start_copy(job); // the detached std::thread keeps no handle: Gone::thread stays a Windows-only member
+#endif
 }
 
 // Resolve seats before cutting the bridge or changing its life to Off/Lost. A lost bridge may still have a process.
@@ -702,7 +990,11 @@ void retire_bridge(u16 level, Server& s, bool forced = false)
 	else
 		reset_live_seats(level, s, retirement);
 	cut_bridge(s);
+#ifdef _WIN32
 	const HANDLE dying = s.process; // the process being ended (nullptr: it ended by itself)
+#else
+	const pid_t dying = s.process; // the process being ended (-1: it ended by itself)
+#endif
 	end_process(s);
 	if (began)
 		keep_first_crash_log(level, s, next.series(), dying);
@@ -729,6 +1021,7 @@ void retire_bridge(u16 level, Server& s, bool forced = false)
 
 void watch_process(u16 level, Server& s)
 {
+#ifdef _WIN32
 	if (!s.process || WaitForSingleObject(s.process, 0) != WAIT_OBJECT_0)
 		return;
 	// What it ended with tells a fault from an order: 1 is the engine's own end after a fatal error, 3 its watchdog after one, and
@@ -741,6 +1034,16 @@ void watch_process(u16 level, Server& s)
 		::Msg("[coop] map server %u: its process ended, the code is not known (error %lu)", s.k, GetLastError());
 	CloseHandle(s.process);
 	s.process = nullptr;
+#else
+	DWORD code = 0;
+	if (s.process == -1 || !coopwin32::child_wait(s.process, 0, &code))
+		return;
+	// What it ended with tells a fault from an order: 1 is the engine's own end after a fatal error, 3 its watchdog after one, and
+	// a fault code (a signal, 0xC0000000 + the signal number) a fault nobody caught: a map server that vanishes in its load can leave
+	// a log cut in the middle of a line, no dump and nothing in the system's own log, so the world server says how it ended.
+	::Msg("[coop] map server %u: its process ended with code %lu (0x%08lX)", s.k, code, code);
+	s.process = -1;
+#endif
 	retire_bridge(level, s);
 }
 
@@ -933,7 +1236,7 @@ void host_frame()
 		{
 			s.gave_up_told = false;
 			// the last process of its number must be gone and its first death's log kept first (start_held: bounded, no failure)
-			if (!s.process && world_up() && has_number(s) && !start_held(s, now))
+			if (!process_present(s.process) && world_up() && has_number(s) && !start_held(s, now))
 			{
 				// Out of commit a process dies, the world server first. The start waits (no failure: it does not count
 				// towards giving its level up, as a start that waits for a number) while the servers still loading would take the room, or
@@ -980,7 +1283,7 @@ void host_frame()
 			}
 		}
 		const bool over = s.life.state() == levels::ServerState::Off || s.life.state() == levels::ServerState::Lost;
-		if (over && !s.process && s.life.count() == 0)
+		if (over && !process_present(s.process) && s.life.count() == 0)
 		{
 			world_part().revoke_bridge(s.k);
 			it = g.servers.erase(it);
@@ -1102,7 +1405,7 @@ void host_world_replaced(u32 epoch)
 	for (auto& it : g.servers)
 	{
 		Server& s = it.second;
-		if (s.epoch == epoch || !s.process)
+		if (s.epoch == epoch || !process_present(s.process))
 			continue;
 		// its world is gone: it has nothing to hand over. Nothing but a SessionReset reaches a process of another epoch.
 		if (s.life.state() == levels::ServerState::Starting)
@@ -1224,20 +1527,37 @@ void reset()
 	g.servers.clear();
 	g.bridges.clear();
 	// The copies of first deaths' logs still running get a short wait, so a world server that quits next leaves them whole; the
-	// processes are let go (the job object ends them with this one in any case).
+	// processes are let go (the job object ends them with this one in any case, the atexit kill-all does on POSIX).
 	const DWORD began = GetTickCount();
 	for (Gone& d : g.gone)
 	{
+#ifdef _WIN32
 		if (d.thread)
 		{
 			const DWORD spent = GetTickCount() - began;
 			WaitForSingleObject(d.thread, spent < kCopyAtEndMs ? kCopyAtEndMs - spent : 0);
 			CloseHandle(d.thread);
 		}
+#else
+		// no thread handle on POSIX (the copy runs on a detached std::thread): the wait is a poll of the copy's state
+		if (d.copy && d.copy->state.load(std::memory_order_acquire) == LogCopy::kCopying)
+		{
+			const DWORD spent = GetTickCount() - began;
+			const DWORD left = spent < kCopyAtEndMs ? kCopyAtEndMs - spent : 0;
+			for (DWORD waited = 0; waited < left; waited += 10)
+			{
+				if (d.copy->state.load(std::memory_order_acquire) != LogCopy::kCopying)
+					break;
+				::usleep(10 * 1000);
+			}
+		}
+#endif
 		if (d.copy && d.copy->state.load(std::memory_order_acquire) != LogCopy::kCopying)
 			tell_copy(*d.copy);
+#ifdef _WIN32
 		if (d.process)
 			CloseHandle(d.process);
+#endif
 	}
 	g.gone.clear();
 }

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "pch_script.h"
 #include "coop_dedicated.h"
+#include "../coop_platform_win32.h" // FindFirstFileA/MoveFileExA/FileTimeToSystemTime: POSIX shims off Windows (M3-A)
 #include "../coop_lua.h"
 #include "../coop_autosave.h"
 #include "../coop_levels.h"

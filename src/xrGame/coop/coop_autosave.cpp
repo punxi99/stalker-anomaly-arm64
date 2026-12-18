@@ -2,6 +2,7 @@
 #include "stdafx.h"
 #include "pch_script.h"
 #include "coop_autosave.h"
+#include "coop_platform_win32.h" // DeleteFileA/MoveFileExA/... : POSIX/Mach shims off Windows (M3-A)
 #include "coop_manager.h"
 #include "xrCoop/coop_mode.h"
 #include "coop_survival.h"
@@ -16,6 +17,7 @@
 #include "Level.h"
 #include "Actor.h"
 
+#include <fcntl.h> // O_WRONLY (flush_to_disk, the POSIX branch)
 #include <string>
 #include <vector>
 
@@ -239,12 +241,21 @@ bool move_over(LPCSTR from, LPCSTR to)
 // rename can leave a slot of the right size with the body not written.
 void flush_to_disk(LPCSTR path)
 {
+#ifdef _WIN32
 	HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
 	    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (h == INVALID_HANDLE_VALUE)
 		return; // held by someone else: the move below still works, only the power-cut guarantee is missing
 	FlushFileBuffers(h);
 	CloseHandle(h);
+#else
+	// POSIX: the same power-cut guarantee with an fsync of the file's contents (the write handle is dropped at once)
+	int fd = ::open(xr_native_path(path), O_WRONLY);
+	if (fd < 0)
+		return; // held by someone else: the move below still works, only the power-cut guarantee is missing
+	::fsync(fd);
+	::close(fd);
+#endif
 }
 
 // ---------------------------------------------------------------- writing

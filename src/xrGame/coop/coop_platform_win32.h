@@ -1,0 +1,265 @@
+// Coop game layer (R2, GAME-01/02): the Win32 API surface this layer uses that Common/PlatformApple.inl (the engine's
+// shim) does not provide. The same-name-shim style of that file is kept: on Windows nothing is declared here (the real
+// <windows.h>/<psapi.h> API is there), elsewhere every call is a POSIX/Mach equivalent with the semantics the call
+// sites rely on. Include it after stdafx.h in the files that need it (see the list in docs/m1-core-port.md M3-A).
+//
+// What deliberately stays out of Common/PlatformApple.inl: the coop layer is the only user of these (map server
+// processes, save-file housekeeping, the stats report), so the engine's shim stays as small as the engine needs it.
+#pragma once
+
+#include "Common/Platform.h" // the markers and, on Apple, PlatformApple.inl (DWORD, HANDLE, FILETIME, ...)
+
+#ifndef _WIN32
+
+#include <fnmatch.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <system_error>
+#include <vector>
+
+#include <mach/mach.h>
+#include <mach/mach_host.h>
+
+// ---------------------------------------------------------------- constants the call sites name
+#define MOVEFILE_REPLACE_EXISTING 0x00000001
+#define MOVEFILE_WRITE_THROUGH 0x00000008
+#define ERROR_FILE_EXISTS 80
+#define GetFileExInfoStandard 0
+
+#ifndef INVALID_HANDLE_VALUE // Common/PlatformApple.inl defines it too; keep this header standalone-safe
+#define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
+#endif
+
+// ---------------------------------------------------------------- file housekeeping (autosave, join cache, saves list)
+inline DWORD GetFileAttributesA(const char* path) { return GetFileAttributes(path); }
+inline BOOL SetFileAttributesA(const char* path, DWORD attr) { return SetFileAttributes(path, attr); }
+inline BOOL DeleteFileA(const char* path) { return unlink(xr_native_path(path)) == 0; }
+
+// rename(2) replaces the target atomically, which is what MOVEFILE_REPLACE_EXISTING asks for; the flush of
+// MOVEFILE_WRITE_THROUGH is done by the callers that need it (coop_autosave.cpp flush_to_disk) on the file itself.
+inline BOOL MoveFileExA(const char* from, const char* to, DWORD /*flags*/)
+{
+	return ::rename(xr_native_path(from), xr_native_path(to)) == 0;
+}
+
+inline BOOL CopyFileA(const char* from, const char* to, BOOL fail_if_exists)
+{
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	if (fail_if_exists && fs::exists(xr_native_path(to), ec))
+		return FALSE; // the Windows call's "fail if the target is there" (GetLastError reads errno afterwards)
+	if (!fs::copy_file(xr_native_path(from), xr_native_path(to), fs::copy_options::overwrite_existing, ec))
+		return FALSE;
+	return TRUE;
+}
+
+inline BOOL CreateDirectoryA(const char* path, void* /*security*/)
+{
+	return ::mkdir(xr_native_path(path), 0755) == 0; // FALSE with EEXIST, like the Windows call
+}
+
+// ---- FILETIME <-> SYSTEMTIME: the shim's FILETIMEs are built from st_mtime, so "local" is done by decomposing with
+// localtime_r directly (FileTimeToLocalFileTime keeps the same 100 ns UTC ticks; only the pair of the two calls matters,
+// as on Windows: (utc -> local) -> SYSTEMTIME is a local-time decomposition).
+inline BOOL FileTimeToLocalFileTime(const FILETIME* utc, FILETIME* local)
+{
+	*local = *utc;
+	return TRUE;
+}
+
+inline BOOL FileTimeToSystemTime(const FILETIME* ft, SYSTEMTIME* st)
+{
+	const unsigned long long hundred_ns = ((unsigned long long)(ft->dwHighDateTime) << 32) | ft->dwLowDateTime;
+	const time_t secs = time_t(hundred_ns / 10000000ull - 11644473600ull); // FILETIME counts from 1601-01-01 UTC
+	struct tm tmv;
+	if (!localtime_r(&secs, &tmv))
+		return FALSE;
+	st->wYear = WORD(tmv.tm_year + 1900);
+	st->wMonth = WORD(tmv.tm_mon + 1);
+	st->wDayOfWeek = WORD(tmv.tm_wday);
+	st->wDay = WORD(tmv.tm_mday);
+	st->wHour = WORD(tmv.tm_hour);
+	st->wMinute = WORD(tmv.tm_min);
+	st->wSecond = WORD(tmv.tm_sec);
+	st->wMilliseconds = WORD((hundred_ns / 10000ull) % 1000);
+	return TRUE;
+}
+
+// ---- the saves-list / log-list walks (coop_dedicated.cpp list_saves, coop_mapserver.cpp log_names,
+// coop_join_transition_load.cpp save freshness, keep_first_crash_log): the masks the layer uses are folder + "\\*.log"
+// or folder + "\\*" + extension, so a folder split + fnmatch is enough.
+struct WIN32_FIND_DATAA
+{
+	DWORD dwFileAttributes = 0;
+	FILETIME ftCreationTime = {};
+	FILETIME ftLastAccessTime = {};
+	FILETIME ftLastWriteTime = {};
+	DWORD nFileSizeHigh = 0;
+	DWORD nFileSizeLow = 0;
+	char cFileName[MAX_PATH] = {};
+	char cAlternateFileName[16] = {};
+};
+
+struct WIN32_FILE_ATTRIBUTE_DATA
+{
+	DWORD dwFileAttributes = 0;
+	FILETIME ftCreationTime = {};
+	FILETIME ftLastAccessTime = {};
+	FILETIME ftLastWriteTime = {};
+	DWORD nFileSizeHigh = 0;
+	DWORD nFileSizeLow = 0;
+};
+
+namespace coopwin32
+{
+// 100 ns units since 1601-01-01 UTC, the FILETIME b73 writes into its reports (SAVE_FILE list lines keep the value, so
+// the encoding must match the Windows one, not be "any u64").
+inline FILETIME filetime_of(const struct stat& st)
+{
+	const unsigned long long hundred_ns = (unsigned long long)(st.st_mtimespec.tv_sec) * 10000000ull +
+	    11644473600ull * 10000000ull + (unsigned long long)(st.st_mtimespec.tv_nsec) / 100;
+	FILETIME ft;
+	ft.dwLowDateTime = DWORD(hundred_ns & 0xFFFFFFFFull);
+	ft.dwHighDateTime = DWORD(hundred_ns >> 32);
+	return ft;
+}
+
+inline DWORD attributes_of(const struct stat& st)
+{
+	DWORD attr = 0;
+	if (S_ISDIR(st.st_mode))
+		attr = FILE_ATTRIBUTE_DIRECTORY;
+	return attr ? attr : FILE_ATTRIBUTE_NORMAL;
+}
+
+// A walk of a folder with a fnmatch pattern, collected at once (a saves folder or a log folder is small).
+struct FindState
+{
+	std::vector<WIN32_FIND_DATAA> found;
+	size_t index = 0;
+};
+} // namespace coopwin32
+
+inline HANDLE FindFirstFileA(const char* mask, WIN32_FIND_DATAA* out)
+{
+	namespace fs = std::filesystem;
+	// the mask comes in the engine's virtual form with '\\' separators: split on both separators, then walk the native dir
+	std::string text(mask);
+	const size_t cut = text.find_last_of("/\\");
+	const std::string dir = cut == std::string::npos ? std::string(".") : text.substr(0, cut);
+	const std::string pattern = cut == std::string::npos ? text : text.substr(cut + 1);
+	coopwin32::FindState* state = new coopwin32::FindState();
+	std::error_code ec;
+	fs::directory_iterator it(fs::path(xr_native_path(dir.c_str())), ec), end;
+	if (ec)
+	{
+		delete state;
+		return INVALID_HANDLE_VALUE; // GetLastError reads errno afterwards, as the engine shim's does
+	}
+	for (; it != end; it.increment(ec))
+	{
+		if (ec)
+			break;
+		const std::string name = it->path().filename().string();
+		if (fnmatch(pattern.c_str(), name.c_str(), 0) != 0)
+			continue;
+		struct stat st;
+		if (::stat(it->path().c_str(), &st) != 0)
+			continue;
+		WIN32_FIND_DATAA data;
+		data.dwFileAttributes = coopwin32::attributes_of(st);
+		data.ftLastWriteTime = coopwin32::filetime_of(st);
+		data.nFileSizeHigh = DWORD(uint64_t(st.st_size) >> 32);
+		data.nFileSizeLow = DWORD(uint64_t(st.st_size) & 0xFFFFFFFFu);
+		std::snprintf(data.cFileName, MAX_PATH, "%s", name.c_str());
+		state->found.push_back(data);
+	}
+	if (state->found.empty())
+	{
+		delete state;
+		return INVALID_HANDLE_VALUE;
+	}
+	*out = state->found.front();
+	return HANDLE(state);
+}
+
+inline BOOL FindNextFileA(HANDLE handle, WIN32_FIND_DATAA* out)
+{
+	coopwin32::FindState* state = static_cast<coopwin32::FindState*>(handle);
+	if (!state || state->index + 1 >= state->found.size())
+		return FALSE;
+	*out = state->found[++state->index];
+	return TRUE;
+}
+
+inline BOOL FindClose(HANDLE handle)
+{
+	delete static_cast<coopwin32::FindState*>(handle);
+	return TRUE;
+}
+
+inline BOOL GetFileAttributesExA(const char* path, DWORD /*level*/, WIN32_FILE_ATTRIBUTE_DATA* out)
+{
+	struct stat st;
+	if (::stat(xr_native_path(path), &st) != 0)
+		return FALSE;
+	out->dwFileAttributes = coopwin32::attributes_of(st);
+	out->ftLastWriteTime = coopwin32::filetime_of(st);
+	out->nFileSizeHigh = DWORD(uint64_t(st.st_size) >> 32);
+	out->nFileSizeLow = DWORD(uint64_t(st.st_size) & 0xFFFFFFFFu);
+	return TRUE;
+}
+
+// ---------------------------------------------------------------- memory reports (map server's guard and stats line)
+// MEMORYSTATUSEX and GlobalMemoryStatusEx come from Common/PlatformApple.inl (implemented over sysctl/host_statistics64
+// in xrCore/Platform/PlatformApple.cpp); what is missing here is the process's own memory counters of psapi.
+typedef struct _PROCESS_MEMORY_COUNTERS
+{
+	DWORD cb = 0;
+	DWORD PageFaultCount = 0;
+	SIZE_T PeakWorkingSetSize = 0;
+	SIZE_T WorkingSetSize = 0;
+	SIZE_T QuotaPeakPagedPoolUsage = 0;
+	SIZE_T QuotaPagedPoolUsage = 0;
+	SIZE_T QuotaPeakNonPagedPoolUsage = 0;
+	SIZE_T QuotaNonPagedPoolUsage = 0;
+	SIZE_T PagefileUsage = 0;
+	SIZE_T PeakPagefileUsage = 0;
+} PROCESS_MEMORY_COUNTERS;
+
+typedef struct _PROCESS_MEMORY_COUNTERS_EX
+{
+	PROCESS_MEMORY_COUNTERS pc;
+	SIZE_T PrivateUsage = 0;
+} PROCESS_MEMORY_COUNTERS_EX;
+
+inline BOOL GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS* out, DWORD cb)
+{
+	// the coop stats reads the _EX form (PrivateUsage) through a reinterpret_cast, so fill the _EX layout when the
+	// caller's buffer is that big, else the base one
+	PROCESS_MEMORY_COUNTERS_EX full;
+	task_vm_info_data_t info;
+	mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+	if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
+		return FALSE;
+	full.pc.cb = sizeof(full.pc);
+	full.pc.WorkingSetSize = SIZE_T(info.resident_size);
+	full.pc.PeakWorkingSetSize = SIZE_T(info.resident_size); // the kernel gives no peak here: the current value stands in
+	full.pc.PagefileUsage = SIZE_T(info.phys_footprint);
+	full.pc.PeakPagefileUsage = SIZE_T(info.phys_footprint);
+	full.PrivateUsage = SIZE_T(info.phys_footprint); // what the process alone holds, the closest macOS reading
+	if (cb >= sizeof(PROCESS_MEMORY_COUNTERS_EX))
+		*reinterpret_cast<PROCESS_MEMORY_COUNTERS_EX*>(out) = full;
+	else if (cb >= sizeof(PROCESS_MEMORY_COUNTERS))
+		*out = full.pc;
+	return TRUE;
+}
+
+#endif // !_WIN32

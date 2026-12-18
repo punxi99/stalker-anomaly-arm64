@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "pch_script.h"
 #include "coop_join_impl.h"
+#include "coop_platform_win32.h" // DeleteFileA/MoveFileExA/GetFileAttributesA: POSIX shims off Windows (M3-A)
 #include "coop_death.h"
 #include "coop_debug.h"
 #include "coop_manager.h"

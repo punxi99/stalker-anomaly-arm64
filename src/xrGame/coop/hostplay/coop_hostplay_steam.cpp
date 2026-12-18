@@ -10,6 +10,10 @@
 #include "coop/coop_lua.h" // lua_api::fill
 
 #include <cstdio>
+#ifdef _WIN32
+#else
+#include <dlfcn.h> // the Steam overlay lib is dlopen'ed on macOS (the Windows branch LoadLibrary's its dll)
+#endif
 
 namespace coop
 {
@@ -26,6 +30,7 @@ u64 g_next_poll = 0;
 // RAYLINK_STEAM_JOIN names. False: nothing there.
 bool invite_waits(u16& port)
 {
+#ifdef _WIN32
 	wchar_t path[1024];
 	const DWORD length = GetEnvironmentVariableW(L"RAYLINK_STEAM_JOIN", path, 1024);
 	if (length == 0 || length >= 1024)
@@ -37,6 +42,19 @@ bool invite_waits(u16& port)
 	fread(text, 1, sizeof(text) - 1, file);
 	fclose(file);
 	_wremove(path);
+#else
+	// POSIX: the env var's value is already a narrow (UTF-8) path here; getenv's string is not written to
+	const char* path = std::getenv("RAYLINK_STEAM_JOIN");
+	if (!path || !*path)
+		return false;
+	FILE* file = fopen(path, "rb");
+	if (!file)
+		return false;
+	char text[32] = {};
+	fread(text, 1, sizeof(text) - 1, file);
+	fclose(file);
+	remove(path);
+#endif
 	u16 tunnel = 0;
 	if (!steam_join::parse_tunnel(text, tunnel))
 	{
@@ -78,6 +96,7 @@ bool poll(u64 now, std::string& address)
 
 bool invite_ready()
 {
+#ifdef _WIN32
 	wchar_t lobby[32];
 	const DWORD length = GetEnvironmentVariableW(L"RAYLINK_STEAM_LOBBY", lobby, 32);
 	HMODULE api = GetModuleHandleW(L"steam_api64.dll");
@@ -86,10 +105,16 @@ bool invite_ready()
 	typedef void*(__cdecl * friends_of_steam)();
 	const friends_of_steam friends = reinterpret_cast<friends_of_steam>(GetProcAddress(api, "SteamAPI_SteamFriends_v018"));
 	return friends && friends();
+#else
+	// macOS: the RayLink b73 launcher is Windows-only (docs/MODES.md section 8) and nothing here sets
+	// RAYLINK_STEAM_LOBBY or provides steam_api64, so a macOS game honestly reports "no lobby"
+	return false;
+#endif
 }
 
 bool invite_window()
 {
+#ifdef _WIN32
 	wchar_t lobby[32];
 	const DWORD length = GetEnvironmentVariableW(L"RAYLINK_STEAM_LOBBY", lobby, 32);
 	HMODULE api = GetModuleHandleW(L"steam_api64.dll");
@@ -106,6 +131,27 @@ bool invite_window()
 		return false;
 	dialog(steam_friends, _wcstoui64(lobby, nullptr, 10));
 	return true;
+#else
+	// macOS: the same dlopen path as invite_ready, kept ready for a future Steam build (libsteam_api.dylib): the two
+	// entry points and the lobby id are the only Windows-specific parts of the window call
+	const char* lobby = std::getenv("RAYLINK_STEAM_LOBBY");
+	if (!lobby || !*lobby)
+		return false;
+	void* api = dlopen("libsteam_api.dylib", RTLD_NOW);
+	if (!api)
+		return false;
+	using friends_of_steam = void* (*)();
+	using invite_dialog = void (*)(void*, unsigned long long);
+	const friends_of_steam friends = reinterpret_cast<friends_of_steam>(dlsym(api, "SteamAPI_SteamFriends_v018"));
+	const invite_dialog dialog = reinterpret_cast<invite_dialog>(dlsym(api, "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog"));
+	if (!friends || !dialog)
+		return false;
+	void* steam_friends = friends(); // null when Steam refused this process
+	if (!steam_friends)
+		return false;
+	dialog(steam_friends, std::strtoull(lobby, nullptr, 10));
+	return true;
+#endif
 }
 
 void register_lua(lua_State* L)

@@ -18,8 +18,12 @@
 #include "alife_object_registry.h"
 #include "xrServer_Objects_ALife.h"
 
+#ifdef _WIN32
 #include <psapi.h>
 #pragma comment(lib, "psapi.lib")
+#else
+#include "../coop_platform_win32.h" // GetProcessMemoryInfo/PROCESS_MEMORY_COUNTERS_EX: Mach shims off Windows (M3-A)
+#endif
 
 namespace coop
 {
