@@ -4,6 +4,7 @@
 // coop_leave_member). None of them raises a Joined / Left of its own (squad::MemberQuiet). Called from coop_levels_alife.cpp.
 #include "stdafx.h"
 #include "../coop_squad_members.h"
+#include "xrCoop/coop_ids.h" // coop::kNoId: in b73 it comes through the engine's headers, the apple port has no such hook yet (M3-A)
 #include "ai_space.h"
 #include "game_graph.h"
 #include "alife_simulator.h"

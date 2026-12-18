@@ -15,6 +15,10 @@
 
 #include <cmath>
 #include <string>
+#ifndef _WIN32
+#include <libproc.h> // the POSIX branch of log_address_space (proc_pidinfo/proc_pid_rusage)
+#include <sys/resource.h>
+#endif
 
 // See coop_debug.h; the rules are xrCoop/coop_debug_rules.h.
 
@@ -773,6 +777,7 @@ bool refuse_local_cheat(const char* command)
 // VirtualAlloc made. A report for the log; it changes nothing.
 void log_address_space()
 {
+#ifdef _WIN32
 	struct Block
 	{
 		u64 base = 0;
@@ -837,6 +842,22 @@ void log_address_space()
 	for (size_t i = 0; i < shown; ++i)
 		::Msg("[coop]   %5llu MB committed, %5llu MB more reserved, at %016llx", blocks[i].committed / mb, blocks[i].reserved / mb,
 		    blocks[i].base);
+#else
+	// POSIX: the VirtualQuery walk of the address space has no equivalent in this shim (the Mach walk needs <mach/mach.h>,
+	// whose thread_t collides with xrCore's), so the report says what the kernel does tell: the process's private memory,
+	// its resident set and its virtual size. A measurement, not a comparison to the Windows line.
+	proc_taskinfo ti;
+	if (::proc_pidinfo(::getpid(), PROC_PIDTASKINFO, 0, &ti, sizeof(ti)) != sizeof(ti))
+	{
+		::Msg("[coop] coop_memory_map: not known (proc_pidinfo failed)");
+		return;
+	}
+	rusage_info_current usage;
+	const bool have_rusage = ::proc_pid_rusage(::getpid(), RUSAGE_INFO_CURRENT, reinterpret_cast<rusage_info_t>(&usage)) == 0;
+	const u64 mb = 1024 * 1024;
+	::Msg("[coop] coop_memory_map (macOS: no address-space walk): private %llu MB, resident %llu MB, virtual %llu MB",
+	    have_rusage ? u64(usage.ri_phys_footprint) / mb : 0, u64(ti.pti_resident_size) / mb, u64(ti.pti_virtual_size) / mb);
+#endif
 }
 
 void register_console()

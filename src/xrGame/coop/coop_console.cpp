@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "../../xrEngine/XR_IOConsole.h"
 #include "../../xrEngine/xr_ioc_cmd.h"
+#include "coop_platform_win32.h" // xrLogger::FlushLog: shim while the b73 core's xrLogger is not in apple (M3-A)
 #include "coop_manager.h"
 #include "coop_join.h"
 #include "coop_sync.h"

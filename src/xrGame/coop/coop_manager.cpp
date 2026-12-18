@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "coop_manager.h"
+#include "coop_platform_win32.h" // GetCommandLineA/xrLogger: shims for what the b73 core has (M3-A)
 
 #include "coop_join.h"
 #include "coop_net.h"

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "pch_script.h"
 #include "coop_script.h"
+#include "coop_platform_win32.h" // xrLogger::GetLogPath: shim while the b73 core's xrLogger is not in apple (M3-A)
 
 #include "coop_manager.h"
 #include "coop_net.h"

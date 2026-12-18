@@ -24,8 +24,9 @@
 #include <system_error>
 #include <vector>
 
-#include <mach/mach.h>
-#include <mach/mach_host.h>
+#include <libproc.h> // proc_pid_rusage: the process's own memory, what psapi's GetProcessMemoryInfo reported
+#include <sys/resource.h>
+#include <sys/types.h>
 
 // ---------------------------------------------------------------- constants the call sites name
 #define MOVEFILE_REPLACE_EXISTING 0x00000001
@@ -245,21 +246,45 @@ inline BOOL GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS* out, DWORD cb)
 	// the coop stats reads the _EX form (PrivateUsage) through a reinterpret_cast, so fill the _EX layout when the
 	// caller's buffer is that big, else the base one
 	PROCESS_MEMORY_COUNTERS_EX full;
-	task_vm_info_data_t info;
-	mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-	if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
+	rusage_info_current usage;
+	if (::proc_pid_rusage(::getpid(), RUSAGE_INFO_CURRENT, reinterpret_cast<rusage_info_t*>(&usage)) != 0)
 		return FALSE;
 	full.pc.cb = sizeof(full.pc);
-	full.pc.WorkingSetSize = SIZE_T(info.resident_size);
-	full.pc.PeakWorkingSetSize = SIZE_T(info.resident_size); // the kernel gives no peak here: the current value stands in
-	full.pc.PagefileUsage = SIZE_T(info.phys_footprint);
-	full.pc.PeakPagefileUsage = SIZE_T(info.phys_footprint);
-	full.PrivateUsage = SIZE_T(info.phys_footprint); // what the process alone holds, the closest macOS reading
+	full.pc.WorkingSetSize = SIZE_T(usage.ri_resident_size);
+	full.pc.PeakWorkingSetSize = SIZE_T(usage.ri_resident_size); // the peak is not kept here: the current value stands in
+	full.pc.PagefileUsage = SIZE_T(usage.ri_phys_footprint);
+	full.pc.PeakPagefileUsage = SIZE_T(usage.ri_phys_footprint);
+	full.PrivateUsage = SIZE_T(usage.ri_phys_footprint); // what the process alone holds, the closest macOS reading
 	if (cb >= sizeof(PROCESS_MEMORY_COUNTERS_EX))
 		*reinterpret_cast<PROCESS_MEMORY_COUNTERS_EX*>(out) = full;
 	else if (cb >= sizeof(PROCESS_MEMORY_COUNTERS))
 		*out = full.pc;
 	return TRUE;
 }
+
+// The command line the process was started with (the engine shim has GetCommandLine, the coop layer names the A form)
+inline const char* GetCommandLineA() { return GetCommandLine(); }
+
+// ---------------------------------------------------------------- the log, as b73's core has it
+// engine-b73's xrCore wraps the log in class xrLogger (src/xrCore/log.h, docs/m0-diff-map.md R6); the apple port still
+// has the free functions, and log_name() is defined in xrCore/log.cpp without a header declaration. These two calls are
+// all the game layer makes. TODO(R6): when xrLogger lands in apple/src/xrCore, this adapter goes.
+namespace xrLogger
+{
+inline void FlushLog() { ::FlushLog(); }
+LPCSTR log_name(); // defined in xrCore/log.cpp, declared in no header there (xrDebugNew.cpp declares it locally)
+inline std::string GetLogPath()
+{
+	std::string path;
+	if (FS.path_exist("$logs$"))
+	{
+		string_path root;
+		FS.update_path(root, "$logs$", "");
+		path = root;
+	}
+	path += log_name(); // the file the log writes ("Application_User.log")
+	return path;
+}
+} // namespace xrLogger
 
 #endif // !_WIN32
