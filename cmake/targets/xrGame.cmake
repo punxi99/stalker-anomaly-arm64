@@ -177,6 +177,44 @@ foreach(shard IN LISTS XRGAME_SHARDS)
     list(APPEND xrgame_objects "$<TARGET_OBJECTS:${tgt}>")
     list(APPEND xrgame_shard_targets ${tgt})
 endforeach()
+
+# RayLink coop game layer (engine-b73 src/xrGame/coop, the R2 group of docs/m0-diff-map.md, GAME-01/02): the game-side
+# half of the coop port, the consumer of the xrCoop network core (the same RAYLINK_COOP option, root CMakeLists.txt).
+# Its own library, not a shard: the shard lists follow the Windows xrGame.vcxproj, and these 97 sources are not in it.
+# No PCH of its own (the coop sources include stdafx.h like every shard source, but the copy-thread and the spawn
+# helpers compile fine without the precompiled form).
+if(RAYLINK_COOP)
+    file(GLOB_RECURSE xrgame_coop_sources "${ANOMALY_SRC_DIR}/xrGame/coop/*.cpp")
+    list(SORT xrgame_coop_sources)
+    if(CMAKE_GENERATOR STREQUAL "Xcode")
+        add_library(xrGame_coop STATIC ${xrgame_coop_sources})
+    else()
+        add_library(xrGame_coop OBJECT ${xrgame_coop_sources})
+    endif()
+    add_library(Anomaly::xrGame_coop ALIAS xrGame_coop)
+    set_target_properties(xrGame_coop PROPERTIES FOLDER "xrGame")
+    target_link_libraries(xrGame_coop PUBLIC Anomaly::EngineConfig)
+    if(TARGET xrCoop_core)
+        target_link_libraries(xrGame_coop PUBLIC xrCoop_core) # "xrCoop/..." headers: the core's public include dir
+    else()
+        target_include_directories(xrGame_coop PRIVATE "${ANOMALY_SRC_DIR}/xrCoop")
+    endif()
+    foreach(dep IN LISTS xrgame_link_targets)
+        target_link_libraries(xrGame_coop PUBLIC "$<TARGET_NAME_IF_EXISTS:${dep}>")
+    endforeach()
+    target_include_directories(xrGame_coop PRIVATE ${xrgame_include_dirs})
+    foreach(dir IN LISTS xrgame_include_dirs)
+        target_compile_options(xrGame_coop PRIVATE "SHELL:-iquote \"${dir}\"")
+    endforeach()
+    target_compile_definitions(xrGame_coop PRIVATE XRGAME_EXPORTS)
+    if(NOT ANOMALY_XRGAME_MULTIPLAYER)
+        target_compile_definitions(xrGame_coop PRIVATE XRGAME_NO_MULTIPLAYER)
+    endif()
+    target_compile_options(xrGame_coop PRIVATE ${xrgame_compile_options})
+    list(APPEND xrgame_objects "$<TARGET_OBJECTS:xrGame_coop>")
+    list(APPEND xrgame_shard_targets xrGame_coop)
+endif()
+
 add_custom_target(xrGame_shards DEPENDS ${xrgame_shard_targets})
 set_target_properties(xrGame_shards PROPERTIES FOLDER "xrGame")
 
