@@ -27,6 +27,7 @@
 #include "cursor_policy.h" // Anomaly Coop: free cursor in windowed menus
 #include "../xrCoop/coop_continual_clock.h" // Anomaly Coop
 #include "../xrCoop/coop_device_stalls.h" // coop: the lines of a main thread that stands still in the device's work
+#include "../xrCoop/coop_device_rules.h" // coop: pauses_at_start, the start pause of a single player level
 #include "renderdoc_integration.h"
 // coop: release collected sounds at the frame join. apple (M3-C, R3): script_sound_deferred.h comes with the xrGame
 // coop port (R2, another session); until it lands this file compiles without the drain calls.
@@ -47,6 +48,8 @@
 #include "xrSash.h"
 #include "igame_persistent.h"
 #include "shader_bus.h"
+
+extern u32 g_screenmode; // Anomaly Coop: used by the pause at the start (End), as in b73 (declared below too)
 
 #pragma comment( lib, "d3dx9.lib" )
 
@@ -168,12 +171,17 @@ void CRenderDevice::End(void)
 			if (g_pGamePersistent->GameType() == 1) //haCk
 			{
 #ifdef XR_PLATFORM_APPLE
-				if (!b_is_Active)
+				// b73's rule (coop_device_rules.h), not the bare !b_is_Active: g_always_active keeps the start
+				// running without the focus, as OnWM_Activate does (not in fullscreen, g_screenmode 2)
+				if (coop::device::pauses_at_start(true, b_is_Active, psDeviceFlags2.test(rsAlwaysActive) != 0,
+				        static_cast<int>(g_screenmode)))
 					Pause(TRUE, TRUE, TRUE, "application start");
 #else
 				WINDOWINFO wi;
 				GetWindowInfo(m_hWnd, &wi);
-				if (wi.dwWindowStatus != WS_ACTIVECAPTION)
+				// Anomaly Coop: g_always_active keeps it running here as in OnWM_Activate (b57j sp_smoke, coop_device_rules.h)
+				if (coop::device::pauses_at_start(true, wi.dwWindowStatus == WS_ACTIVECAPTION, psDeviceFlags2.test(rsAlwaysActive) != 0,
+				        static_cast<int>(g_screenmode)))
 					Pause(TRUE, TRUE, TRUE, "application start");
 #endif
 			}
@@ -605,7 +613,8 @@ void CRenderDevice::on_idle()
 // from the end of the previous wait, so a frame that finishes just after its vsync costs the next one too (30 fps in the menu on a
 // 60 Hz iPad) and the spin keeps a core at 100%.
 #if defined(ECO_RENDER) && !defined(XR_PLATFORM_IOS) // ECO_RENDER START
-	if (Device.Paused() || IsMainMenuActive() || ps_framelimiter)
+	// Anomaly Coop (b73): this one spins, a map server sleeps below
+	if (!g_dedicated_server && (Device.Paused() || IsMainMenuActive() || ps_framelimiter))
 	{
 		PROF_EVENT("Eco Render");
 
