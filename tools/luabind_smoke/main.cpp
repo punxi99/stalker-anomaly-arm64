@@ -25,6 +25,9 @@ namespace
 {
 int g_failures = 0;
 
+// The state Counter::fail raises its Lua error in (set by test_error_survive).
+lua_State* g_fail_L = nullptr;
+
 #define CHECK(cond)                                                                                              \
     do                                                                                                           \
     {                                                                                                            \
@@ -47,6 +50,9 @@ struct Counter
     int get() const { return value; }
     void set_value(int v) { value = v; }
     [[noreturn]] void explode() const { throw std::runtime_error("counter exploded"); }
+    // Raises a Lua error (not a C++ exception) from a bound method: the error-survive test calls it
+    // through call_member (detail/call_member.hpp). The state is the one the test set g_fail_L to.
+    void fail() const { luaL_error(g_fail_L, "member kaboom"); }
 
     int value;
     float scale = 1.5f;
@@ -86,6 +92,7 @@ void register_bindings(lua_State* L)
             .def("add", &Counter::add)
             .def("get", &Counter::get)
             .def("explode", &Counter::explode)
+            .def("fail", &Counter::fail)
             .property("value", &Counter::get, &Counter::set_value)
             .def_readwrite("scale", &Counter::scale),
 
@@ -308,7 +315,9 @@ void test_call_function_failure()
     close(fds[0]);
     int status = 0;
     waitpid(pid, &status, 0);
-    std::printf("  error callback received: \"%s\"\n", n > 0 ? buf : "");
+    std::printf("  error callback received: \"%s\" (child status: exited=%d code=%d signalled=%d sig=%d)\n",
+                n > 0 ? buf : "", WIFEXITED(status), WIFEXITED(status) ? WEXITSTATUS(status) : -1,
+                WIFSIGNALED(status), WIFSIGNALED(status) ? WTERMSIG(status) : -1);
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
     CHECK(contains(buf, "lua kaboom"));
 #else
@@ -328,6 +337,116 @@ void test_call_function_failure()
 #endif
     lua_close(L);
 }
+
+#ifdef LUABIND_NO_EXCEPTIONS
+// ---- the error-survive mechanism (Anomaly Coop, review #8) ----------------------------------------------
+// Inside a co-op session the engine sets luabind::set_error_survive_callback(): a failed pcall is
+// logged and the call proxies return safe_result instead of reaching the error callback (which in
+// the engine is Debug.fatal and never returns). Outside a session the callback answers false and
+// the stock path takes over, exactly as before the survive mechanism existed.
+bool g_survive_active = false;
+int g_survived = 0;
+
+bool survive_error(lua_State* L)
+{
+    ++g_survived;
+    const char* msg = lua_tostring(L, -1);
+    std::printf("  survive callback: \"%s\"\n", msg ? msg : "(no message)");
+    return g_survive_active;
+}
+
+void test_error_survive()
+{
+    std::printf("error survive: safe_result inside a session, stock path outside\n");
+    lua_State* L = new_state();
+    {
+        g_fail_L = L;
+        CHECK(run(L, "function kaboom() error('lua kaboom') return 1 end\n"
+                     "gcounter = Counter(1)\n"));
+
+        // ---- inside a session: every call proxy survives the error -------------------------------
+        luabind::set_error_survive_callback(&survive_error);
+        g_survive_active = true;
+        const int top = lua_gettop(L);
+
+        // typed call (detail/call_function.hpp): safe_result<int>, the stack left clean
+        CHECK(luabind::call_function<int>(L, "kaboom") == 0);
+        CHECK(lua_gettop(L) == top);
+
+        // the no-result call drops the error itself and keeps going
+        luabind::call_function<void>(L, "kaboom");
+        CHECK(lua_gettop(L) == top);
+
+        // safe_result<object> (object.hpp): a luabind::object holding nil, as if the function returned nil
+        luabind::object nil_obj = luabind::call_function<luabind::object>(L, "kaboom");
+        CHECK(nil_obj.type() == LUA_TNIL);
+        CHECK(lua_gettop(L) == top);
+
+        // proxy_caller (object.hpp): both the result path and the destructor path
+        luabind::object kaboom_fn = luabind::get_globals(L)["kaboom"];
+        luabind::object proxy_result = kaboom_fn();
+        CHECK(proxy_result.type() == LUA_TNIL);
+        CHECK(lua_gettop(L) == top);
+        kaboom_fn(); // prvalue: destroyed without a conversion
+        CHECK(lua_gettop(L) == top);
+
+        // functor proxies (functor.hpp): typed result
+        luabind::functor<int> f(L, "kaboom");
+        CHECK(static_cast<int>(f()) == 0);
+        CHECK(lua_gettop(L) == top);
+
+        // call_member (detail/call_member.hpp): a bound method raising a Lua error, void and typed
+        luabind::object counter = luabind::get_globals(L)["gcounter"];
+        luabind::call_member<void>(counter, "fail");
+        CHECK(lua_gettop(L) == top);
+        CHECK(static_cast<int>(luabind::call_member<int>(counter, "fail")) == 0);
+        CHECK(lua_gettop(L) == top);
+
+        // a value that is no C++ object where one is expected: the converter makes it a Lua error
+        // (raylink_not_a_cpp_object, detail/policy.hpp), survived like any other one
+        luabind::set_not_object_is_error([] { return g_survive_active; });
+        CHECK(luabind::call_function<int>(L, "touch", 42) == 0); // 'touch' takes a Counter*
+        luabind::set_not_object_is_error(nullptr);
+        CHECK(lua_gettop(L) == top);
+
+        CHECK(g_survived >= 9);
+        CHECK(Counter::live == 1); // the instance is intact, nothing was destroyed half-way
+
+        // ---- outside a session: the stock path -----------------------------------------------------
+        // The survive callback answers false: the error callback must run (in the engine it is
+        // Debug.fatal and never returns). Observed in a child process, like test_call_function_failure.
+        g_survive_active = false;
+        int fds[2];
+        CHECK(pipe(fds) == 0);
+        const pid_t pid = fork();
+        if (pid == 0)
+        {
+            close(fds[0]);
+            g_error_pipe = fds[1];
+            luabind::set_error_survive_callback(&survive_error);
+            luabind::set_error_callback(&on_lua_error);
+            (void)static_cast<int>(luabind::call_function<int>(L, "kaboom"));
+            _exit(0); // not reached if the stock error callback ran
+        }
+        close(fds[1]);
+        char buf[256] = {};
+        const ssize_t n = read(fds[0], buf, sizeof(buf) - 1);
+        close(fds[0]);
+        int status = 0;
+        waitpid(pid, &status, 0);
+        std::printf("  stock path (callback answered false) received: \"%s\"\n", n > 0 ? buf : "");
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+        CHECK(contains(buf, "lua kaboom"));
+        // (the survive callback was asked first in the child: pcall_error_survived asks it before the
+        // error callback - the child's own copy of g_survived proves nothing here, its exit status does)
+
+        luabind::set_error_survive_callback(nullptr);
+        g_fail_L = nullptr;
+    }
+    // The proxies above hold lua_references into L: they are gone before the state closes.
+    lua_close(L);
+}
+#endif // LUABIND_NO_EXCEPTIONS
 
 void test_allocator_hook()
 {
@@ -382,6 +501,9 @@ int main()
     test_argument_conversion();
     test_lua_error_unwinds_cpp_frames();
     test_call_function_failure();
+#ifdef LUABIND_NO_EXCEPTIONS
+    test_error_survive(); // before the allocator test: it counts allocator calls from a fresh state
+#endif
     test_allocator_hook();
     test_cpp_exceptions_in_bound_functions(); // last: the no-exceptions variant may leave a state unusable
 
