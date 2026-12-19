@@ -61,10 +61,16 @@ class CWeaponStatMgun;
 class CHangingLamp;
 class CCustomRocket;
 
-// Original specializations
+// Original specializations. The three ISpatial entries are repeated below under other module
+// export guards (XRPHYSICS_EXPORTS, XRRENDER_*_EXPORTS) — in the b73 per-DLL MSVC build only one
+// of those macros was defined per DLL, but the apple monolith defines several at once, so the
+// repeats are made idempotent with a sentinel (b73 semantics preserved: same specializations).
+#ifndef SMARTCAST_SPATIAL_DECLARED
+#define SMARTCAST_SPATIAL_DECLARED
 DECLARE_SPECIALIZATION(IRenderable, ISpatial, dcast_Renderable)
 DECLARE_SPECIALIZATION(IRender_Light, ISpatial, dcast_Light)
 DECLARE_SPECIALIZATION(CObject, ISpatial, dcast_CObject)
+#endif
 DECLARE_SPECIALIZATION(Feel::Sound, ISpatial, dcast_FeelSound)
 DECLARE_SPECIALIZATION(CEntity, CGameObject, cast_entity)
 DECLARE_SPECIALIZATION(CEntityAlive, CGameObject, cast_entity_alive)
@@ -207,17 +213,23 @@ DECLARE_SPECIALIZATION(CExplosiveRocket, CCustomRocket, cast_explosive_rocket)
 #ifdef XRPHYSICS_EXPORTS
 #include "../xrCDB/ISpatial.h"
 
+#ifndef SMARTCAST_SPATIAL_DECLARED
+#define SMARTCAST_SPATIAL_DECLARED
 DECLARE_SPECIALIZATION(IRenderable, ISpatial, dcast_Renderable)
 DECLARE_SPECIALIZATION(IRender_Light, ISpatial, dcast_Light)
 DECLARE_SPECIALIZATION(CObject, ISpatial, dcast_CObject)
+#endif
 #endif
 
 #if defined(XRRENDER_R1_EXPORTS) || defined(XRRENDER_R2_EXPORTS) || defined(XRRENDER_R3_EXPORTS) || defined(XRRENDER_R4_EXPORTS)
 #include "../xrCDB/ISpatial.h"
 
+#ifndef SMARTCAST_SPATIAL_DECLARED
+#define SMARTCAST_SPATIAL_DECLARED
 DECLARE_SPECIALIZATION(IRenderable, ISpatial, dcast_Renderable)
 DECLARE_SPECIALIZATION(IRender_Light, ISpatial, dcast_Light)
 DECLARE_SPECIALIZATION(CObject, ISpatial, dcast_CObject)
+#endif
 #endif
 
 #undef DECLARE_SPECIALIZATION
