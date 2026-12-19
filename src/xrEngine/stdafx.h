@@ -68,6 +68,7 @@
 // Our headers
 #include "engine.h"
 #include "defines.h"
+#include "../xrCore/profiler.h" // PROF_EVENT/PROF_THREAD in coop hooks (b73 stdafx.h L67)
 #ifndef NO_XRLOG
 #include "../xrcore/log.h"
 #endif
