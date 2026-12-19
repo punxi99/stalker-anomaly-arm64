@@ -44,8 +44,16 @@ enum class Call
 // coop: Log dropped binder calls before stack unwinding so the Lua and C++ traces identify the exception.
 // The caller still clears the binder, which stops actor_on_update when the actor's binder fails.
 // b73 catches structured exceptions here (SEH); macOS clang has none (coop_guarded_call.h), so this is an
-// ordinary catch (...) of the call: a fault that is not a C++ exception still goes to the system's crash
-// handler, and an exception inside the printing below comes to this filter again, on the same thread.
+// ordinary catch (...) of the call.
+//
+// GUARANTEE REDUCTION vs b73 (review FIX-B, documented on purpose — not "fixed" architecturally): b73's SEH
+// filter caught native faults too (an access violation, a null dereference) and turned them into Call::Dropped:
+// the binder was cleared and the game kept running. catch (...) here does not catch them — a native fault
+// inside a binder's Lua call goes to the system's crash handler and terminates the process instead of dropping
+// the binder. Restoring the b73 guarantee would need Mach exception handling (or signals + sigsetjmp/siglongjmp)
+// around every routed call; that is a deliberate deferral, and the crash handler's log remains the diagnostic.
+// The Lua side is unchanged: a Lua error is fatal on both platforms, and a binder that must survive them is
+// wrapped in pcall by scripts\coop_client_binders.script.
 void dropped_call(const char* binding, coop::router::BinderMethod method, const std::exception_ptr& e)
 {
 	static thread_local bool s_inside = false;
