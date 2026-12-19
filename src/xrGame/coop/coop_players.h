@@ -9,6 +9,12 @@ class CSE_Abstract;
 
 class CTorch;
 
+// Anomaly Coop (review): a forward declaration in the global scope. `class CActor&` inside
+// namespace coop::players would declare a *different* coop::players::CActor whenever ::CActor has
+// not been declared before this header — the StdAfx.h include-gate covers only the xrGame_coop
+// target, not every consumer of this header.
+class CActor;
+
 namespace coop
 {
 namespace players
@@ -65,7 +71,7 @@ void condition_carry_drop();
 // CActor::load, at its end (the host's bytes are read, the save's stream is in step): on a client that loads a world for
 // which it holds its own actor's save, that save is loaded over the host's - the player's own condition, slot in hands,
 // quick slots and PDA map filters, before his items come and before the first update.
-void own_actor_loaded(class CActor& actor);
+void own_actor_loaded(::CActor& actor);
 // The health held for the world of `epoch`, for the role swap: the actor stands up with it (the host's record is up to
 // kVitalsMs older). False: nothing is held for that world.
 bool condition_carry_health(u32 epoch, float& health);
