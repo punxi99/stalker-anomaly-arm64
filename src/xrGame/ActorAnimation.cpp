@@ -343,6 +343,17 @@ char* mov_state[] = {
 	"sprint",
 };
 
+void CActor::ResetAnimationCache()
+{
+	m_current_legs.invalidate();
+	m_current_torso.invalidate();
+	m_current_head.invalidate();
+	m_current_legs_blend = NULL; // the lying pose faded these blends out: never read them again
+	m_current_torso_blend = NULL;
+	m_current_jump_blend = NULL;
+	m_bAnimTorsoPlayed = FALSE; // a one-shot torso motion cut short by the pose never reached its end callback
+}
+
 void CActor::g_SetAnimation(u32 mstate_rl)
 {
 	if (coop::players::own_instrument_held(this)) return; // coop: original NPC instrument sequence

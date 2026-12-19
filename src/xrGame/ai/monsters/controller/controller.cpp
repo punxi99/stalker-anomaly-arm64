@@ -565,8 +565,14 @@ void CController::OnFreedFromControl(const CEntity* entity)
 void CController::draw_fire_particles()
 {
 	if (!EnemyMan.get_enemy()) return;
-	CEntityAlive* enemy = const_cast<CEntityAlive*>(EnemyMan.get_enemy());
 	if (!EnemyMan.see_enemy_now()) return;
+	draw_fire_particles_to(EnemyMan.get_enemy());
+}
+
+void CController::draw_fire_particles_to(const CEntityAlive* target) // coop: toward a given target (a remote player's character too)
+{
+	CEntityAlive* enemy = const_cast<CEntityAlive*>(target);
+	if (!enemy) return;
 
 	// вычислить позицию и направленность партикла
 	Fvector my_head_pos;
@@ -588,13 +594,6 @@ void CController::draw_fire_particles()
 		//		Hit_Psy						(enemy, m_tube_damage / 2.f);
 		play_control_sound_hit();
 	}
-
-	//m_sound_hit_fx.set_volume(10.0f);
-	//if(!m_sndShockEffector)
-	//	m_sndShockEffector = xr_new<SndShockEffector>();
-
-	//m_sndShockEffector->Start(m_sound_hit_fx._handle()->length_ms(), 10.f );
-	//m_sound_hit_fx.play_at_pos(this, Level().CurrentEntity()->Position());
 }
 
 void CController::psy_fire()

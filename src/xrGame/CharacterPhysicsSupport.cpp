@@ -522,6 +522,12 @@ void CCharacterPhysicsSupport::KillHit(SHit& H)
 
 const u32 hit_valide_time = 1000;
 
+void CCharacterPhysicsSupport::coop_flinch(const Fvector& dir, const Fvector& bone_pos, u16 bone)
+{
+	if (m_flags.test(fl_use_hit_anims) && Type() == etStalker && !m_flags.test(fl_death_anim_on))
+		m_hit_animations.PlayHitMotion(dir, bone_pos, bone, m_EntityAlife);
+}
+
 void CCharacterPhysicsSupport::in_Hit(SHit& H, bool is_killing)
 {
 	m_sv_hit = H;

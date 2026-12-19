@@ -202,6 +202,31 @@ namespace detail
 
 extern CActor* g_actor;
 
+const CEntityAlive* CControllerPsyHit::pick_target() const
+{
+	const CEntityAlive* enemy = m_object->EnemyMan.get_enemy();
+	if (enemy && coop::npc_ai::is_remote_player(enemy) && m_object->EnemyMan.see_enemy_now(enemy))
+		return enemy;
+	return Actor();
+}
+
+const CEntityAlive* CControllerPsyHit::target() const
+{
+	if (!remote_target())
+		return Actor();
+	return smart_cast<const CEntityAlive*>(Level().Objects.net_Find(m_coop_target));
+}
+
+void CControllerPsyHit::turn_to(const CEntityAlive* who)
+{
+	if (!who)
+		return;
+	SControlDirectionData* ctrl_dir = (SControlDirectionData*)m_man->data(this, ControlCom::eControlDir);
+	VERIFY(ctrl_dir);
+	ctrl_dir->heading.target_speed = 3.f;
+	ctrl_dir->heading.target_angle = m_man->direction().angle_to_target(who->Position());
+}
+
 bool CControllerPsyHit::check_conditions_final()
 {
 	if (!m_object->g_Alive())

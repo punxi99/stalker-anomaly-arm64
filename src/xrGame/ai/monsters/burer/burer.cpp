@@ -464,6 +464,23 @@ void CBurer::StopGraviPrepare()
 	CActor* pA = Actor();
 	if (!pA) return;
 	pA->CParticlesPlayer::StopParticles(particle_gravi_prepare, BI_NONE, true);
+	if (m_coop_prepare_target != u16(-1))
+	{
+		coop::monster_fx::host_send(Level().Objects.net_Find(m_coop_prepare_target), this,
+		                            coop::monster_fx::kBurerGraviPrepare, 0, 0.f);
+		m_coop_prepare_target = u16(-1);
+	}
+}
+
+void CBurer::coop_gravi_prepare(bool on)
+{
+	CActor* pA = Actor();
+	if (!pA) return;
+	m_coop_prepare_shown = on;
+	if (on)
+		pA->CParticlesPlayer::StartParticles(particle_gravi_prepare, Fvector().set(0.0f, 0.1f, 0.0f), pA->ID());
+	else
+		pA->CParticlesPlayer::StopParticles(particle_gravi_prepare, BI_NONE, true);
 }
 
 void CBurer::StartTeleObjectParticle(CGameObject* pO)

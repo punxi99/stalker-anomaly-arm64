@@ -293,6 +293,11 @@ void CPseudoGigant::on_activate_control(ControlCom::EControlType type)
 	}
 }
 
+void CPseudoGigant::coop_dust(const Fvector& at, const Fvector& dir)
+{
+	PlayParticles(m_kick_particles, at, dir);
+}
+
 void CPseudoGigant::on_threaten_execute()
 {
 	// разбросить объекты

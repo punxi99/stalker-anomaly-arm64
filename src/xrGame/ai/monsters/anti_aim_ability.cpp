@@ -215,6 +215,18 @@ TTime anti_aim_ability::play_effector_on_actor(u32 index)
 	{
 		m_callback();
 	}
+
+	return m_camera_effector_end_tick;
+}
+
+void anti_aim_ability::coop_play(u8 index)
+{
+	if (index >= m_effectors.size() || !Actor() || !Actor()->g_Alive())
+		return;
+	// the animator effector ends by itself (not cyclic); the next one replaces nothing of ours
+	const u32 id = m_effector_id;
+	play_effector_on_actor(index); // this apple port's variant already fires m_callback and keeps the end tick
+	m_effector_id = id; // this puppet's own ability state stays as it was (it never runs here)
 }
 
 void anti_aim_ability::do_deactivate()
@@ -283,6 +295,16 @@ float anti_aim_ability::calculate_angle() const
 #include "../../debug_text_tree.h"
 
 extern CActor* g_actor;
+
+CEntityAlive const* anti_aim_ability::aim_target() const
+{
+	CEntityAlive const* enemy = m_object->EnemyMan.get_enemy();
+	if (!enemy)
+		return nullptr;
+	if (enemy == Actor() || coop::npc_ai::is_remote_player(enemy))
+		return enemy;
+	return nullptr;
+}
 
 bool anti_aim_ability::check_update_condition() const
 {
