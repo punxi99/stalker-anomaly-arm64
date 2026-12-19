@@ -57,11 +57,15 @@ if(RAYLINK_GAME)
         "${ANOMALY_SRC_DIR}/xrEngine/srv/coop_host_console.cpp"
         "${ANOMALY_SRC_DIR}/xrEngine/srv/coop_server_process.cpp"
         "${ANOMALY_SRC_DIR}/xrEngine/renderdoc_integration.cpp"
-        # Unstaged at M1-A: the PROF_* b73 profiling macros resolved after stdafx.h got
-        # xrCore/profiler.h, and the ISpatialShared/STYPE_* hook sites were adapted to the
-        # legacy ISpatial shape (see coop hooks, ai_stalker_feel.cpp for the same mapping).
-        "${ANOMALY_SRC_DIR}/xrEngine/EngineThreading.cpp"
+        # mt_Scheduler/mt_SchedulerRT flag definitions while the real EngineThreading.cpp (b73
+        # mt-scheduler) is staged behind the R7/ISpatial refactor.
+        "${ANOMALY_SRC_DIR}/xrEngine/platform/mt_scheduler_compat.cpp"
     )
+    # Staged again: EngineThreading.cpp is real b73 threading — ISpatialShared spatial hand-off,
+    # CSheduler::UpdateDeferred/UpdateFinalize, CCustomHUD::OnFrameMT, CEffect_Rain::UpdateItems,
+    # STYPE_PARTICLE/RENDERABLESHADOW. All are the b73 scheduler/ISpatial refactor (R7/M1-A merge).
+    # mt_Scheduler/mt_SchedulerRT (the only symbols consumers need today) live in
+    # platform/mt_scheduler_compat.cpp until then.
 endif()
 
 # Third-party code xrEngine compiles itself (the Windows solution has imgui.vcxproj and giflib.vcxproj). Dear ImGui
