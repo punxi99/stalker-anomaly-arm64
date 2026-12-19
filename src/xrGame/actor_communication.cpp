@@ -1,4 +1,5 @@
 #include "pch_script.h"
+#include "coop/coop_dialog.h"
 #include "actor.h"
 #include "UIGameSP.h"
 #include "PDA.h"
@@ -30,6 +31,7 @@
 #include "ai/monsters/basemonster/base_monster.h"
 #include "ai/trader/ai_trader.h"
 #include "Flashlight.h"
+#include "coop/coop_join.h"
 
 void CActor::AddGameNews(GAME_NEWS_DATA& news_data)
 {
@@ -122,6 +124,8 @@ void CActor::TryToTalk()
 
 void CActor::RunTalkDialog(CInventoryOwner* talk_partner, bool disable_break)
 {
+	if (!coop::dialog::may_start_talk(talk_partner, disable_break)) // coop: one talker per NPC
+		return;
 	//предложить поговорить с нами
 	if (talk_partner->OfferTalk(this))
 	{

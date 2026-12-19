@@ -26,6 +26,9 @@
 #include "../control_direction_base.h"
 #include "../../../script_game_object.h"
 
+#include "../../../coop/coop_sound.h"
+#include "../../../coop/coop_monster_fx.h"
+#include "../../../coop/coop_ai.h" // coop: player_god
 bool CBurer::can_scan = true;
 
 CBurer::CBurer()
@@ -55,6 +58,8 @@ void CBurer::reinit()
 
 void CBurer::net_Destroy()
 {
+	if (m_coop_prepare_shown)
+		coop_gravi_prepare(false); // coop: the host's stop will not come for a burer that left
 	inherited::net_Destroy();
     CTelekinesis::remove_object_callbacks();
 	CTelekinesis::deactivate();
@@ -244,7 +249,7 @@ void CBurer::CheckSpecParams(u32 spec_params)
 
 void xr_stdcall CBurer::StaminaHit()
 {
-	if (GodMode())
+	if (coop::npc_ai::player_god(Actor())) // coop: the god of the player it lands on, was GodMode() of the process
 	{
 		return;
 	}
@@ -406,7 +411,24 @@ void CBurer::UpdateGraviObject()
 	{
 		sound_gravi_wave.set_position(snd_pos);
 	}
-	else ::Sound->play_at_pos(sound_gravi_wave, 0, snd_pos);
+	else
+	{
+		::Sound->play_at_pos(sound_gravi_wave, 0, snd_pos);
+		// coop: the world hears it; the target's machine flies its own wave (monster_fx::kBurerGravi)
+		coop::sound::on_ability_sound(this, sound_gravi_wave, snd_pos, m_gravi_object.enemy);
+	}
+}
+
+void CBurer::coop_gravi_at_actor()
+{
+	if (!Actor())
+		return;
+	Fvector from_pos = Position();
+	from_pos.y += 0.5f;
+	Fvector target_pos = Actor()->Position();
+	target_pos.y += 0.5f;
+	m_gravi_object.activate(Actor(), from_pos, target_pos);
+	sound().play(eMonsterSoundGraviAttack);
 }
 
 void CBurer::UpdateCL()
@@ -424,7 +446,13 @@ void CBurer::StartGraviPrepare()
 	if (!enemy) return;
 
 	CActor* pA = const_cast<CActor *>(smart_cast<const CActor*>(enemy));
-	if (!pA) return;
+	if (!pA)
+	{
+		// coop: at a remote player the glow gathers on his machine
+		if (coop::monster_fx::host_send(enemy, this, coop::monster_fx::kBurerGraviPrepare, 1, 0.f))
+			m_coop_prepare_target = enemy->ID();
+		return;
+	}
 
 	pA->CParticlesPlayer::StartParticles(particle_gravi_prepare,
 	                                     Fvector().set(0.0f, 0.1f, 0.0f),
@@ -445,6 +473,7 @@ void CBurer::StartTeleObjectParticle(CGameObject* pO)
 	PP->StartParticles(particle_tele_object,
 	                   Fvector().set(0.0f, 0.1f, 0.0f),
 	                   pO->ID());
+	coop::monster_fx::host_shown(this, coop::monster_fx::kBurerTeleGlow, 1, float(pO->ID())); // coop: the clients see the glow
 }
 
 void CBurer::StopTeleObjectParticle(CGameObject* pO)
@@ -452,6 +481,7 @@ void CBurer::StopTeleObjectParticle(CGameObject* pO)
 	CParticlesPlayer* PP = smart_cast<CParticlesPlayer*>(pO);
 	if (!PP) return;
 	PP->StopParticles(particle_tele_object, BI_NONE, true);
+	coop::monster_fx::host_shown(this, coop::monster_fx::kBurerTeleGlow, 0, float(pO->ID())); // coop: the clients see the glow end
 }
 
 void CBurer::Hit(SHit* pHDS)

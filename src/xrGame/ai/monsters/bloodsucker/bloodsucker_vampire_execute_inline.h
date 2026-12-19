@@ -7,6 +7,9 @@
 // #include "../../../../xrEngine/CameraBase.h"
 //#include "../../../ActorCondition.h"
 #include "../../../HudManager.h"
+#include "../../../level.h"
+#include "../../../coop/coop_ai.h" // coop: is_remote_player
+#include "../../../coop/coop_monster_fx.h" // coop: the grip on a remote player's machine
 
 #define TEMPLATE_SPECIALIZATION template <\
 	typename _Object\
@@ -24,7 +27,11 @@ void CStateBloodsuckerVampireExecuteAbstract::initialize()
 {
 	inherited::initialize();
 
-	this->object->CControlledActor::install();
+	// coop: on a remote player's character the grip plays on his machine (coop_vampire)
+	const CEntityAlive* enemy = this->object->EnemyMan.get_enemy();
+	m_coop_target = enemy && coop::npc_ai::is_remote_player(enemy) ? enemy->ID() : u16(-1);
+	if (m_coop_target == u16(-1))
+		this->object->CControlledActor::install();
 
 	look_head();
 
@@ -127,6 +134,17 @@ void CStateBloodsuckerVampireExecuteAbstract::show_hud()
 TEMPLATE_SPECIALIZATION
 void CStateBloodsuckerVampireExecuteAbstract::cleanup()
 {
+	if (m_coop_target != u16(-1)) // coop: the remote player's machine lets its actor go
+	{
+		coop::monster_fx::host_send(Level().Objects.net_Find(m_coop_target), this->object,
+		                            coop::monster_fx::kBloodsuckerVampire, 1, 0.f);
+		coop::monster_fx::host_unhold(m_coop_target, this->object->ID());
+		m_coop_target = u16(-1);
+		if (this->object->com_man().ta_is_active())
+			this->object->com_man().ta_deactivate();
+		return;
+	}
+
 	Actor()->set_inventory_disabled(false);
 
 	if (this->object->com_man().ta_is_active())
@@ -180,6 +198,10 @@ bool CStateBloodsuckerVampireExecuteAbstract::check_start_conditions()
 	if (!this->object->WantVampire())
 		return false;
 
+	// coop: a remote player's character too, unless another monster holds him already
+	if (coop::npc_ai::is_remote_player(enemy))
+		return !coop::monster_fx::host_held(enemy->ID());
+
 	// является ли враг актером
 	if (!smart_cast<CActor const*>(enemy))
 		return false;
@@ -218,6 +240,8 @@ TEMPLATE_SPECIALIZATION
 void CStateBloodsuckerVampireExecuteAbstract::execute_vampire_continue()
 {
 	const CEntityAlive* enemy = this->object->EnemyMan.get_enemy();
+	// coop: the one in the grip fell: let go of him, whoever the enemy is by now
+	const CObject* held = m_coop_target != u16(-1) ? Level().Objects.net_Find(m_coop_target) : Actor();
 
 	//if (object->Position().distance_to(Actor()->Position()) > 2.f) {
 	if (!this->object->MeleeChecker.can_start_melee(enemy))

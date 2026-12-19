@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../coop/coop_monster_fx.h"
 
 template <typename Object>
 CStateBurerAttackGravi<Object>::CStateBurerAttackGravi(Object* obj) : inherited(obj), m_action()
@@ -135,6 +136,8 @@ void CStateBurerAttackGravi<Object>::ExecuteGraviFire()
 	target_pos.y += 0.5f;
 
 	this->object->m_gravi_object.activate(this->object->EnemyMan.get_enemy(), from_pos, target_pos);
+	// coop: a remote player sees the wave come at him (the strike comes as PlayerHit)
+	coop::monster_fx::host_send(this->object->EnemyMan.get_enemy(), this->object, coop::monster_fx::kBurerGravi, 0, 0.f);
 
 	this->object->StopGraviPrepare();
 	this->object->sound().play(CBurer::eMonsterSoundGraviAttack);

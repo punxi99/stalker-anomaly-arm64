@@ -15,6 +15,7 @@
 #include "../../stalker_movement_manager_smart_cover.h"
 #include "../../stalker_animation_manager.h"
 #include "CustomZone.h"
+#include "../../coop/coop_objects.h" // coop: zone_feels_player
 
 #ifdef DEBUG
 #	include "../../ai_debug.h"
@@ -89,7 +90,22 @@ bool CAI_Stalker::feel_touch_on_contact(CObject* O)
 {
 	VERIFY(O != this);
 
-	if ((O->spatial.type | STYPE_VISIBLEFORAI) != O->spatial.type)
+	// coop: a player's character on the authority of its level is a CAI_Stalker, and with the stock
+	// ai_die_in_anomaly 0 no zone ever woke for it: an Electra, an acid field, a whirligig did nothing to a client. Zones
+	// feel it the way they feel the actor (CActor::feel_touch_on_contact); its hits are dropped here (zone_hit_blocked),
+	// the player's own game hurts and pulls him.
+	if (coop::objects::zone_feels_player(ID()))
+	{
+		if (CCustomZone* zone = smart_cast<CCustomZone*>(O))
+		{
+			Fsphere sphere;
+			Center(sphere.P);
+			sphere.R = 0.1f;
+			return (!!zone->inside(sphere));
+		}
+	}
+
+	if ((O->SpatialComponent->spatial.type | STYPE_VISIBLEFORAI) != O->SpatialComponent->spatial.type)
 		return (false);
 
 	// demonized: add g_ai_die_in_anomaly == 0 and m_enable_anomalies_damage check

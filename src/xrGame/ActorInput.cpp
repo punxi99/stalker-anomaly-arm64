@@ -1,4 +1,7 @@
 #include "stdafx.h"
+#include "coop/coop_survival.h"
+#include "coop/coop_world.h"
+#include "coop/coop_vehicles_ride.h" // coop: a passenger's keys
 #include <dinput.h>
 #include "Actor.h"
 #include "Torch.h"
@@ -82,6 +85,8 @@ void CActor::IR_OnKeyboardPress(int cmd)
 	}
 
 	if (!g_Alive()) return;
+
+	if (coop::vehicles::ride_key(cmd)) return; // coop: a passenger: the use key asks out, nothing else moves him
 
 	if (m_holder && kUSE != cmd)
 	{
@@ -327,6 +332,8 @@ void CActor::IR_OnKeyboardRelease(int cmd)
 		if (cmd == kUSE && !psActorFlags.test(AF_MULTI_ITEM_PICKUP))
 			m_bPickupMode = false;
 
+		if (coop::vehicles::riding()) return; // coop: as the stock driver's releases go to his car alone
+
 		if (m_holder)
 		{
 			m_holder->OnKeyboardRelease(cmd);
@@ -355,6 +362,10 @@ void CActor::IR_OnKeyboardHold(int cmd)
 	if (Remote() || !g_Alive()) return;
 	if (m_input_external_handler && !m_input_external_handler->authorized(cmd)) return;
 	if (IsTalking()) return;
+
+	if (coop::vehicles::ride_hold(cmd)) return; // coop: a passenger only looks around (the look keys)
+
+	if (coop::survival::look_locked()) return; // coop: dead, spectating or respawning: no look around
 
 	if (m_holder)
 	{
@@ -539,6 +550,11 @@ void CActor::ActorUse()
 		return;
 	}
 
+	if (m_pPersonWeLookingAt && coop::survival::on_use_person(m_pPersonWeLookingAt)) // coop: revive a wounded teammate
+		return;
+	if (coop::survival::on_use_nearby()) // coop: ... in front of me, the crosshair on a corpse or an item beside him
+		return;
+
 	if (!psActorFlags.test(AF_MULTI_ITEM_PICKUP))
 		m_bPickupMode = true;
 
@@ -546,6 +562,11 @@ void CActor::ActorUse()
 		character_physics_support()->movement()->PHReleaseObject();
 
 
+	// coop: F does nothing else to another player's character for now - no use callback
+	// (the stalker binder's use_callback: xr_meet's voice on use, trade_manager, npc_on_use mods), no talk, no search.
+	// Reviving a wounded teammate (the two hooks above) is the only thing it does to him.
+	if (coop::world::is_player_character(m_pObjectWeLookingAt))
+		return;
 	if (m_pUsableObject && NULL == m_pObjectWeLookingAt->cast_inventory_item())
 	{
 		m_pUsableObject->use(this);

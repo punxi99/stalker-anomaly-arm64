@@ -22,6 +22,8 @@
 #include "player_hud.h"
 #include "WeaponKnife.h"
 #include "Pda.h"
+#include "coop/coop_survival.h"
+#include "coop/coop_instrument.h"
 
 static const float y_spin0_factor = 0.0f;
 static const float y_spin1_factor = 0.4f;
@@ -343,6 +345,9 @@ char* mov_state[] = {
 
 void CActor::g_SetAnimation(u32 mstate_rl)
 {
+	if (coop::players::own_instrument_held(this)) return; // coop: original NPC instrument sequence
+	if (coop::survival::own_pose_held(this)) // coop: a lying pose of the co-op holds, not our motions
+		return;
 	if (!g_Alive())
 	{
 		if (m_current_legs || m_current_torso)
@@ -619,11 +624,13 @@ void CActor::g_SetAnimation(u32 mstate_rl)
 					{
 						switch (P->GetState())
 						{
-						case CPda::eIdle: M_torso = P->m_bZoomed ? TW->zoom : (moving_idx == STorsoWpn::eSprint ? ST->m_torso[0].moving[moving_idx] : ST->m_torso[4].moving[moving_idx]);
-							break;
-						case CPda::eShowing: M_torso = TW->draw;
-							break;
-						case CPda::eHiding: M_torso = TW->holster;
+						// coop: device_pda shares animation_slot 13 with wpn_binoc, so the slot's zoom,
+						// draw and holster torsos are the binoculars' (zoom = binoculars at the eyes), and other players'
+						// avatars replay this MotionID. The PDA keeps its own hands pose, raised or not; binoculars (CWeapon)
+						// still use the slot.
+						case CPda::eIdle:
+						case CPda::eShowing:
+						case CPda::eHiding: M_torso = moving_idx == STorsoWpn::eSprint ? ST->m_torso[0].moving[moving_idx] : ST->m_torso[4].moving[moving_idx];
 							break;
 						default: M_torso = ST->m_torso[4].moving[moving_idx];
 							break;

@@ -14,6 +14,7 @@
 #include "../../../level_graph.h"
 #include "../../../ai_space.h"
 #include "../../../ai_object_location.h"
+#include "../../../coop/coop_ai.h" // coop: player_jumping
 #include "../../../actor.h"
 
 #ifdef _DEBUG
@@ -410,7 +411,7 @@ u32 CAI_Dog::get_attack_rebuild_time()
 bool CAI_Dog::can_use_agressive_jump(const CObject* enemy)
 {
 	float delta_y = 0.8f;
-	if (enemy == Actor())
+	if (coop::npc_ai::player_jumping(enemy)) // coop: any player, not only the host's actor
 	{
 		if (Actor()->is_jump())
 		{

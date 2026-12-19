@@ -7,6 +7,12 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "coop/coop_join.h" // coop: the private join cache is not the player's last save
+#include "coop/coop_sync.h"
+#include "xrCoop/coop_mode.h" // coop: the session's mode answers the hooks below (docs/MODES.md section 4)
+#include "coop/coop_checkpoints.h" // arrival checkpoints on a level change
+#include "coop/coop_autosave.h" // the host's autosave name on a level change
+#include "coop/coop_game_settings.h" // report #5: the next world starts as a load of the save named here
 #include "alife_update_manager.h"
 #include "alife_simulator_header.h"
 #include "alife_time_manager.h"
@@ -104,6 +110,14 @@ void CALifeUpdateManager::update_switch()
 void CALifeUpdateManager::update_scheduled(bool init_ef)
 {
 	script_perf::Context perf_section(script_perf::ALife);
+	// coop: a client has no simulation of its own, the host's world is mirrored. A map server runs what it holds and no
+	// commander's binder updates; everything else offline is the world server's.
+	if (coop::sync::alife_frozen())
+	{
+		coop::mode().held_update();
+		return;
+	}
+
 	if (init_ef)
 		init_ef_storage();
 
@@ -197,6 +211,7 @@ bool CALifeUpdateManager::change_level(NET_Packet& net_packet)
 	net_packet.r(&graph().actor()->m_tNodeID, sizeof(graph().actor()->m_tNodeID));
 	net_packet.r_vec3(graph().actor()->o_Position);
 	net_packet.r_vec3(graph().actor()->o_Angle);
+	coop::checkpoints::host_on_level_change(*graph().actor()); // coop: arrival checkpoints go into this save
 
 	{
 		// a script can pass any game vertex: this is only a log line, so it names the level only for a vertex that exists
@@ -231,13 +246,39 @@ bool CALifeUpdateManager::change_level(NET_Packet& net_packet)
 	}
 
 	string256 autoave_name;
-	strconcat(sizeof(autoave_name), autoave_name, Core.UserName, " - ", "autosave");
+	LPCSTR coop_name = coop::autosave::level_change_name(); // coop: the host's coop_auto_N in a session
+	// coop: a world server outside a session never writes the stock name into the savedgames it shares with its creator
+	LPCSTR server_name = coop_name ? nullptr : coop::autosave::world_server_level_change_name();
+	if (coop_name)
+		xr_strcpy(autoave_name, coop_name);
+	else if (server_name)
+		xr_strcpy(autoave_name, server_name);
+	else
+		strconcat(sizeof(autoave_name), autoave_name, Core.UserName, " - ", "autosave");
 	LPCSTR temp0 = strstr(**m_server_command_line, "/");
 	VERIFY(temp0);
 	string256 temp;
 	*m_server_command_line = strconcat(sizeof(temp), temp, autoave_name, temp0);
 
-	save(autoave_name);
+	if (coop_name)
+	{
+		// coop: the world is written to a temporary name and moved over coop_auto_N when it is whole, so a crash
+		// in the middle of the write leaves no cut-off slot (the Restore list opens every slot).
+		save(coop::autosave::level_change_temp_name(), false);
+		// The name the new level loads from: coop_auto_N (the next slot if the first one could not take the save),
+		// coop_auto_tmp when no slot did, nullptr when nothing was written (the command line stays as it is).
+		LPCSTR load_from = coop::autosave::level_change_commit();
+		if (load_from && xr_strcmp(load_from, autoave_name))
+		{
+			LPCSTR suffix = strstr(**m_server_command_line, "/");
+			VERIFY(suffix);
+			*m_server_command_line = strconcat(sizeof(temp), temp, load_from, suffix);
+		}
+	}
+	else
+		save(autoave_name);
+	// coop: the line names the save the next world loads, without "load": its game settings start as a load of it
+	coop::game::remember_next_load(**m_server_command_line);
 
 	graph().actor()->m_tGraphID = safe_graph_vertex_id;
 	graph().actor()->m_tNodeID = safe_level_vertex_id;
@@ -303,6 +344,13 @@ void CALifeUpdateManager::load(LPCSTR game_name, bool no_assert, bool new_only)
 
 	if (new_only || !CALifeStorageManager::load(game_name))
 	{
+		// coop: the client's copy of the host's world was refused (the storage
+		// manager logged the join phase): the session moved on or ended between the load command and this load. A new game
+		// cannot be made of it and the server cannot be left without a world, so the level start is dropped before the server
+		// loads it (CLevel::net_start2); reaching this line means that check missed it, and the player is told why, not "cannot
+		// find the specified saved game"
+		if (!new_only && coop::join::is_client_cache_save(game_name))
+			Debug.fatal(DEBUG_INFO, "%s", "[coop] The host's world changed or the session ended while it was loading. Join again.");
 		R_ASSERT3(new_only || no_assert && xr_strlen(game_name), "Cannot find the specified saved game ", game_name);
 		new_game(game_name);
 	}
@@ -342,6 +390,7 @@ bool CALifeUpdateManager::load_game(LPCSTR game_name, bool no_assert)
 	R_ASSERT2(temp, "Invalid server options!");
 	strconcat(sizeof(S1), S1, game_name, temp);
 	*m_server_command_line = S1;
+	coop::game::remember_next_load(S1); // coop: the next world loads this save without "load" in its line
 	return (true);
 }
 
@@ -436,6 +485,7 @@ void CALifeUpdateManager::teleport_object(ALife::_OBJECT_ID id, GameGraph::_GRAP
 	}
 #endif
 
+	if (coop::mode().online_elsewhere(id)) return; // coop: a map server computes it; a story teleport waits until it comes home
 	if (object->m_bOnline)
 		switch_offline(object);
 	graph().change(object, object->m_tGraphID, game_vertex_id);

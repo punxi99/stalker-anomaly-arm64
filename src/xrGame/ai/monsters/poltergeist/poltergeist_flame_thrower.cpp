@@ -9,6 +9,9 @@
 #include "../../../actor.h"
 #include "../../../actorEffector.h"
 #include "../ai_monster_effector.h"
+#include "../../../coop/coop_remote.h"
+#include "../../../coop/coop_ai.h" // coop: player_down
+#include "../../../coop/coop_monster_fx.h"
 
 CPolterFlame::CPolterFlame(CPoltergeist* polter) : inherited(polter)
 {
@@ -85,9 +88,25 @@ void CPolterFlame::load(LPCSTR section)
 
 void CPolterFlame::create_flame(const CObject* target_object)
 {
+	if (coop::remote::is_remote_creature(m_object)) return; // coop: the host decides
 	Fvector position;
 	if (!get_valid_flame_position(target_object, position)) return;
 
+	Fvector target_point = get_head_position(const_cast<CObject*>(target_object));
+	Fvector target_dir;
+	target_dir.sub(target_point, position);
+	target_dir.normalize();
+
+	start_flame(target_object, position, target_dir);
+
+	m_time_flame_started = time();
+
+	// coop: the particles were host-only, a client burned from nothing
+	coop::monster_fx::host_flame(m_object, position, target_dir);
+}
+
+void CPolterFlame::start_flame(const CObject* target_object, const Fvector& position, const Fvector& dir)
+{
 	SFlameElement* element = xr_new<SFlameElement>();
 
 	element->position = position;
@@ -97,15 +116,24 @@ void CPolterFlame::create_flame(const CObject* target_object)
 	element->sound.play_at_pos(m_object, element->position);
 	element->particles_object = 0;
 	element->time_last_hit = 0;
-
-	Fvector target_point = get_head_position(const_cast<CObject*>(target_object));
-	element->target_dir.sub(target_point, element->position);
-	element->target_dir.normalize();
+	element->target_dir = dir;
 
 	m_flames.push_back(element);
 	select_state(element, ePrepare);
+}
 
-	m_time_flame_started = time();
+// coop: the flame the host lit. update_schedule takes it through its stages by the same times; a
+// puppet deals no damage, so it needs no target.
+void CPolterFlame::coop_play(const Fvector& position, const Fvector& dir)
+{
+	if (coop::remote::is_remote_creature(m_object))
+		start_flame(nullptr, position, dir);
+}
+
+void CPoltergeist::coop_flame(const Fvector& position, const Fvector& dir)
+{
+	if (m_flame)
+		static_cast<CPolterFlame*>(m_flame)->coop_play(position, dir);
 }
 
 void CPolterFlame::select_state(SFlameElement* elem, EFlameState state)
@@ -160,11 +188,12 @@ void CPolterFlame::update_schedule()
 			if (elem->time_started + m_time_fire_delay < time()) select_state(elem, eFire);
 			break;
 		case eFire:
-			if (elem->time_started + m_time_fire_play < time()) select_state(elem, eStop);
+			// coop: a flame already burning goes out on a player who is down, its hits skip HitEntity
+			if (elem->time_started + m_time_fire_play < time() || coop::npc_ai::player_down(elem->target_object)) select_state(elem, eStop);
 			else
 			{
 				// check if we need test hit to enemy
-				if (elem->time_last_hit + m_hit_delay < time())
+				if (elem->time_last_hit + m_hit_delay < time() && !coop::remote::is_remote_creature(m_object)) // coop: no local damage
 				{
 					// test hit
 					collide::rq_result rq;
@@ -219,7 +248,7 @@ void CPolterFlame::update_schedule()
 
 	bool const detected = m_object->get_current_detection_level() >= m_object->get_detection_success_level();
 
-	CEntityAlive const* enemy = Actor();
+	CEntityAlive const* enemy = m_object->detection_target(); // coop: the player it senses
 	// check if we can create another flame
 	if (m_object->g_Alive() &&
 		enemy &&
