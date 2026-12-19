@@ -1973,6 +1973,8 @@ public:
 			return;
 		}
 
+		if (coop::worldstate::refuse_engine_time_factor(time_factor)) // coop: no slow motion in a session (b73)
+			return;
 		Device.time_factor(time_factor);
 	}
 
@@ -2850,7 +2852,7 @@ void CCC_RegisterCommands()
 	/* AVO: changing restriction to -dbg key instead of DEBUG */
 	//#ifndef MASTER_GOLD
 #ifdef MASTER_GOLD
-	if (0 != strstr(Core.Params, "-dbg"))
+	if (0 != Core.isDebug()) // b73 (the -dbg key, checked by the engine)
 	{
 		// coop: the cheats refuse on a player's machine in a session (CCC_CoopCheat above)
 		CMD1(CCC_CoopCheatJumpToLevel, "jump_to_level");
@@ -2859,9 +2861,9 @@ void CCC_RegisterCommands()
 		CMD1(CCC_CoopCheatScript, "run_script");
 		CMD1(CCC_CoopCheatScriptCommand, "run_string");
 		//CMD3(CCC_Mask, "g_no_clip", &psActorFlags, AF_NO_CLIP);
-		CMD1(CCC_PHGravity, "ph_gravity");
+		CMD1(CCC_CoopCheatPHGravity, "ph_gravity");
 		CMD3(CCC_Mask, "log_missing_ini", &FS.m_Flags, FS.flPrintLTX);
-		CMD4(CCC_Float, "g_end_modif", &g_end_modif, 0.f, 10.f);
+		CMD4(CCC_CoopCheatFloat, "g_end_modif", &g_end_modif, 0.f, 10.f);
 	}
 #endif // MASTER_GOLD
 	//#endif // MASTER_GOLD
@@ -3434,4 +3436,6 @@ void CCC_RegisterCommands()
 	CMD1(CCC_MovePathQueryPosThreshold, "movement_manager_move_along_path_query_pos_threshold");
     CMD4(CCC_Integer, "show_actor_body", &showActorBody, 0, 2);
     CMD4(CCC_Integer, "disable_actor_body_rotation_delay", &disableActorBodyRotationDelay, 0, 1);
+
+	coop::register_console_commands(); // coop: before user.ltx is read, or its saved lines are "Unknown command" (b73)
 }
