@@ -32,7 +32,14 @@
 #define MOVEFILE_REPLACE_EXISTING 0x00000001
 #define MOVEFILE_WRITE_THROUGH 0x00000008
 #define ERROR_FILE_EXISTS 80
+#define ERROR_FILE_NOT_FOUND 2 // matches the Windows value; map_file_error() in coop_join.cpp checks it against errno's ENOENT
+#define ERROR_PATH_NOT_FOUND 3 // ditto, for a missing directory component
 #define GetFileExInfoStandard 0
+
+// Power-throttling thread modes (coop_manager.cpp SetThreadPriority of the current thread). macOS has no
+// equivalent toggle; the constants keep the call site compiling and the priority call a no-op level.
+#define THREAD_MODE_BACKGROUND_BEGIN 0x00010000
+#define THREAD_MODE_BACKGROUND_END 0x00020000
 
 #ifndef INVALID_HANDLE_VALUE // Common/PlatformApple.inl defines it too; keep this header standalone-safe
 #define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
@@ -91,6 +98,18 @@ inline BOOL FileTimeToSystemTime(const FILETIME* ft, SYSTEMTIME* st)
 	st->wSecond = WORD(tmv.tm_sec);
 	st->wMilliseconds = WORD((hundred_ns / 10000ull) % 1000);
 	return TRUE;
+}
+
+// UTC now as FILETIME (100 ns ticks from 1601-01-01), like the Windows call (coop_join_transition_load.cpp
+// save freshness). The shim's other FILETIMEs are built from st_mtime, UTC seconds: the same clock here.
+inline void GetSystemTimeAsFileTime(FILETIME* out)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	const unsigned long long hundred_ns =
+		(unsigned long long)(ts.tv_sec + 11644473600ll) * 10000000ull + (unsigned long long)ts.tv_nsec / 100ull;
+	out->dwLowDateTime = DWORD(hundred_ns & 0xffffffffull);
+	out->dwHighDateTime = DWORD(hundred_ns >> 32);
 }
 
 // ---- the saves-list / log-list walks (coop_dedicated.cpp list_saves, coop_mapserver.cpp log_names,
@@ -235,9 +254,11 @@ typedef struct _PROCESS_MEMORY_COUNTERS
 	SIZE_T PeakPagefileUsage = 0;
 } PROCESS_MEMORY_COUNTERS;
 
-typedef struct _PROCESS_MEMORY_COUNTERS_EX
+typedef struct _PROCESS_MEMORY_COUNTERS_EX : _PROCESS_MEMORY_COUNTERS
 {
-	PROCESS_MEMORY_COUNTERS pc;
+	// Windows flattens the base counters into _EX (mem.cb is a direct member); the shim nests them
+	// under `pc`, which broke `mem.cb = sizeof(mem)` in the coop stats. Inheriting keeps the same
+	// layout (counters first, PrivateUsage last) and exposes cb/WorkingSetSize/... directly.
 	SIZE_T PrivateUsage = 0;
 } PROCESS_MEMORY_COUNTERS_EX;
 
@@ -249,21 +270,25 @@ inline BOOL GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS* out, DWORD cb)
 	rusage_info_current usage;
 	if (::proc_pid_rusage(::getpid(), RUSAGE_INFO_CURRENT, reinterpret_cast<rusage_info_t*>(&usage)) != 0)
 		return FALSE;
-	full.pc.cb = sizeof(full.pc);
-	full.pc.WorkingSetSize = SIZE_T(usage.ri_resident_size);
-	full.pc.PeakWorkingSetSize = SIZE_T(usage.ri_resident_size); // the peak is not kept here: the current value stands in
-	full.pc.PagefileUsage = SIZE_T(usage.ri_phys_footprint);
-	full.pc.PeakPagefileUsage = SIZE_T(usage.ri_phys_footprint);
+	full.cb = sizeof(full);
+	full.WorkingSetSize = SIZE_T(usage.ri_resident_size);
+	full.PeakWorkingSetSize = SIZE_T(usage.ri_resident_size); // the peak is not kept here: the current value stands in
+	full.PagefileUsage = SIZE_T(usage.ri_phys_footprint);
+	full.PeakPagefileUsage = SIZE_T(usage.ri_phys_footprint);
 	full.PrivateUsage = SIZE_T(usage.ri_phys_footprint); // what the process alone holds, the closest macOS reading
 	if (cb >= sizeof(PROCESS_MEMORY_COUNTERS_EX))
 		*reinterpret_cast<PROCESS_MEMORY_COUNTERS_EX*>(out) = full;
 	else if (cb >= sizeof(PROCESS_MEMORY_COUNTERS))
-		*out = full.pc;
+		*out = full;
 	return TRUE;
 }
 
 // The command line the process was started with (the engine shim has GetCommandLine, the coop layer names the A form)
 inline const char* GetCommandLineA() { return GetCommandLine(); }
+
+// `environ` is not exported on Darwin (coop_mapserver.cpp passes it to posix_spawnp): route through _NSGetEnviron().
+#include <crt_externs.h>
+#define environ (*_NSGetEnviron())
 
 // ---------------------------------------------------------------- the log, as b73's core has it
 // engine-b73's xrCore wraps the log in class xrLogger (src/xrCore/log.h, docs/m0-diff-map.md R6); the apple port still

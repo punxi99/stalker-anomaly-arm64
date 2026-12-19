@@ -97,6 +97,8 @@ xrGame/script_sound.h
 xrGame/script_sound_action.cpp
 xrGame/script_sound_action.h
 xrGame/script_sound_action_inline.h
+xrGame/script_sound_deferred.cpp
+xrGame/script_sound_deferred.h
 xrGame/script_sound_action_script.cpp
 xrGame/script_sound_info.h
 xrGame/script_sound_info_script.cpp

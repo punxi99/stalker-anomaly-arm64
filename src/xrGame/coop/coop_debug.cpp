@@ -853,7 +853,7 @@ void log_address_space()
 		return;
 	}
 	rusage_info_current usage;
-	const bool have_rusage = ::proc_pid_rusage(::getpid(), RUSAGE_INFO_CURRENT, reinterpret_cast<rusage_info_t>(&usage)) == 0;
+	const bool have_rusage = ::proc_pid_rusage(::getpid(), RUSAGE_INFO_CURRENT, reinterpret_cast<rusage_info_t*>(&usage)) == 0;
 	const u64 mb = 1024 * 1024;
 	::Msg("[coop] coop_memory_map (macOS: no address-space walk): private %llu MB, resident %llu MB, virtual %llu MB",
 	    have_rusage ? u64(usage.ri_phys_footprint) / mb : 0, u64(ti.pti_resident_size) / mb, u64(ti.pti_virtual_size) / mb);
