@@ -9,10 +9,6 @@
 #include "pch_script.h"
 #include "stalker_animation_manager.h"
 #include "ai/stalker/ai_stalker.h"
-// b73 gets this via its MSVC PCH effect (included after ai_stalker.h there); the apple PCH is
-// narrower, so the inline body_state() definition must be visible here explicitly (Release link:
-// undefined symbol otherwise).
-#include "stalker_animation_manager_impl.h"
 #include "game_object_space.h"
 #include "script_callback_ex.h"
 #include "profiler.h"
@@ -23,6 +19,11 @@
 #include "coop/coop_remote.h"
 #include "coop/coop_ai.h" // coop: undrawn_tracks
 #include "ik_anim_state.h" // coop: checked_motion_def
+// b73 gets this via its MSVC PCH effect (pulled in after all engine headers there); the apple PCH
+// is narrower, so the inline body_state() definition must be visible here explicitly (Release
+// link: undefined symbol otherwise). Kept last: it dereferences CAI_Stalker and the movement
+// manager, so every forward declaration above must already be a complete type.
+#include "stalker_animation_manager_impl.h"
 
 void CStalkerAnimationManager::play_delayed_callbacks()
 {
