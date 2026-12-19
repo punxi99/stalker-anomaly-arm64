@@ -57,6 +57,10 @@ if(RAYLINK_GAME)
         "${ANOMALY_SRC_DIR}/xrEngine/srv/coop_host_console.cpp"
         "${ANOMALY_SRC_DIR}/xrEngine/srv/coop_server_process.cpp"
         "${ANOMALY_SRC_DIR}/xrEngine/renderdoc_integration.cpp"
+        # Unstaged at M1-A: the PROF_* b73 profiling macros resolved after stdafx.h got
+        # xrCore/profiler.h, and the ISpatialShared/STYPE_* hook sites were adapted to the
+        # legacy ISpatial shape (see coop hooks, ai_stalker_feel.cpp for the same mapping).
+        "${ANOMALY_SRC_DIR}/xrEngine/EngineThreading.cpp"
     )
 endif()
 

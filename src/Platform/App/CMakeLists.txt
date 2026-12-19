@@ -13,7 +13,11 @@ include(AnomalyGameApp)
 
 add_executable(anomaly main.cpp Unattended.mm)
 target_include_directories(anomaly PRIVATE "${PROJECT_SOURCE_DIR}/src")
-target_link_libraries(anomaly PRIVATE xrEngine xrGame xrRender_R4 metal_d3d11 anomaly_apple_shell anomaly_launcher "-framework Foundation" "$<$<NOT:$<BOOL:${ANOMALY_IOS}>>:-framework AppKit>")
+target_link_libraries(anomaly PRIVATE xrEngine xrGame xrRender_R4 metal_d3d11 anomaly_apple_shell anomaly_launcher
+    # RAYLINK_COOP: OBJECT libraries don't propagate link deps to consumers (CMake), and xrGame_coop
+    # is an OBJECT library, so the coop network core must be linked here explicitly.
+    "$<$<BOOL:${RAYLINK_COOP}>:xrCoop_core>"
+    "-framework Foundation" "$<$<NOT:$<BOOL:${ANOMALY_IOS}>>:-framework AppKit>")
 anomaly_configure_game_app(anomaly DISPLAY_NAME "Anomaly")
 # anomaly_launcher is Swift: CMake would link with swiftc, which does not take the C++ link flags (-fsanitize, ...); the C++ driver does,
 # and the Swift runtime's paths come with anomaly_launcher's INTERFACE link options.
