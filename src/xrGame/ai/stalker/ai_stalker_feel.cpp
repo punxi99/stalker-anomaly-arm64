@@ -105,7 +105,9 @@ bool CAI_Stalker::feel_touch_on_contact(CObject* O)
 		}
 	}
 
-	if ((O->SpatialComponent->spatial.type | STYPE_VISIBLEFORAI) != O->SpatialComponent->spatial.type)
+	// b73 reads O->SpatialComponent->spatial.type (ISpatialOwner::SpatialComponent, intrusive_ptr<ISpatial>);
+	// the apple port keeps the legacy shape, where the _spatial block sits on ISpatial itself.
+	if ((O->spatial.type | STYPE_VISIBLEFORAI) != O->spatial.type)
 		return (false);
 
 	// demonized: add g_ai_die_in_anomaly == 0 and m_enable_anomalies_damage check
