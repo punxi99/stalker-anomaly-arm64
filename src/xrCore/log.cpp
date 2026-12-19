@@ -304,6 +304,17 @@ LPCSTR log_name()
 	return (log_file_name);
 }
 
+// RayLink coop: the game layer's adapter (xrGame/coop/coop_platform_win32.h) declares xrLogger as b73's core has it
+// (R6, class xrLogger); the apple port still has the free functions, so the adapter forwards onto this one. The M3-C
+// "xrLogger vs apple logger" merge stays deferred - this is only the name the log file carries.
+namespace xrLogger
+{
+LPCSTR log_name()
+{
+	return ::log_name();
+}
+} // namespace xrLogger
+
 void InitLog()
 {
 	LogFile.reserve(10000);
