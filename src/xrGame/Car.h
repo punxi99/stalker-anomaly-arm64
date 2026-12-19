@@ -726,6 +726,7 @@ private:
 	virtual CScriptEntity* cast_script_entity() { return this; }
 	virtual IDamageSource* cast_IDamageSource() { return this; }
 	virtual CHolderCustom* cast_holder_custom() { return this; }
+	virtual CCar* cast_car() { return this; }
 
 private:
 	car_memory* m_memory;

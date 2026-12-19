@@ -14,6 +14,13 @@
 #include "associative_vector.h"
 #include "script_storage.h"
 
+// demonized smart_cast (M3-E deferred): b73 makes the full luabind declarations available
+// early via the USE_LUA_FUNCTOR_CACHE block (engine-b73 script_engine.h L17-L24). The functor
+// cache feature itself is not ported (R-zone), but the demonized smart_cast.h pulls xrGame
+// headers (Weapon.h → game_cl_single.h → script_callback_ex.h) through this chain before
+// pch_script.h, so luabind::object/functor must be complete here.
+#include <luabind/luabind.hpp>
+
 //AVO: lua re-org
 #include "lua.hpp"
 /*extern "C" {

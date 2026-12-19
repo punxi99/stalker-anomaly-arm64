@@ -75,7 +75,9 @@ public:
 	virtual ICollisionDamageReceiver* PHCollisionDamageReceiver() { return NULL; }
 	virtual CPHSkeleton* PHSkeleton() { return NULL; }
 	virtual CPhysicsShellHolder* cast_physics_shell_holder() { return this; }
+	virtual CPhysicItem* cast_physics_item() { return nullptr; }
 	virtual CParticlesPlayer* cast_particles_player() { return this; }
+	virtual CGameObject* cast_game_object() { return this; }
 	virtual IDamageSource* cast_IDamageSource() { return NULL; }
 	virtual CPHSoundPlayer* ph_sound_player() { return NULL; }
 	virtual CCharacterPhysicsSupport* character_physics_support() { return NULL; }

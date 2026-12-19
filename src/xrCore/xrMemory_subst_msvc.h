@@ -156,7 +156,21 @@ IC T* xr_new(const P1& p1, const P2& p2, const P3& p3, const P4& p4, const P5& p
 #include <fast_dynamic_cast/fast_dynamic_cast.hpp>
 #if defined(XR_PLATFORM_APPLE)
 #include <type_traits>
+#include <memory>
 #endif
+
+// demonized smart_cast (M3-E deferred): xr_shared_ptr/xr_unique_ptr aliases used by the
+// is_smart_ptr trait in xrServerEntities/smart_cast.h (engine-b73 xrMemory_subst_msvc.h L119-L125).
+// No apple call sites yet; the aliases only make smart_cast over these smart pointers
+// behave exactly as in b73.
+template <bool _is_pm, typename T>
+struct xr_special_free;
+
+template <typename T>
+using xr_shared_ptr = std::shared_ptr<T>;
+
+template <typename T>
+using xr_unique_ptr = std::unique_ptr<T, xr_special_free<false, T>>;
 
 template <bool _is_pm, typename T>
 struct xr_special_free
