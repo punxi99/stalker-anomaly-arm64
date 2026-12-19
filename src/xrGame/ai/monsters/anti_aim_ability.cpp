@@ -206,17 +206,10 @@ TTime anti_aim_ability::play_effector_on_actor(u32 index)
 	LPCSTR fn = pSettings->r_string(effector_name, "cam_eff_name");
 	cam_eff->Start(fn);
 
-	m_camera_effector_end_tick = Device.dwTimeGlobal + (TTime)(cam_eff->GetAnimatorLength() * 1000);
-	m_camera_effector_end_tick = _max(m_camera_effector_end_tick, m_animation_end_tick);
+	TTime const end_tick = Device.dwTimeGlobal + (TTime)(cam_eff->GetAnimatorLength() * 1000);
 
 	Actor()->Cameras().AddCamEffector(cam_eff);
-
-	if (m_callback)
-	{
-		m_callback();
-	}
-
-	return m_camera_effector_end_tick;
+	return _max(end_tick, m_animation_end_tick);
 }
 
 void anti_aim_ability::coop_play(u8 index)
@@ -225,8 +218,12 @@ void anti_aim_ability::coop_play(u8 index)
 		return;
 	// the animator effector ends by itself (not cyclic); the next one replaces nothing of ours
 	const u32 id = m_effector_id;
-	play_effector_on_actor(index); // this apple port's variant already fires m_callback and keeps the end tick
+	play_effector_on_actor(index);
 	m_effector_id = id; // this puppet's own ability state stays as it was (it never runs here)
+	if (m_callback)
+	{
+		m_callback();
+	}
 }
 
 void anti_aim_ability::do_deactivate()
@@ -276,13 +273,17 @@ float anti_aim_ability::calculate_angle() const
 		return opposite_angle_return_value;
 	}
 
-	Fvector const self_dir = Actor()->Cameras().Direction();
+	Fvector self_dir;
+	if (!coop::npc_ai::player_view_dir(who, self_dir))
+	{
+		return opposite_angle_return_value;
+	}
 
 	Fvector monster_center;
 	m_object->Center(monster_center);
 	Fvector monster_head = get_head_position(m_object);
 
-	Fvector const actor_head = get_head_position(Actor());
+	Fvector const actor_head = get_head_position(const_cast<CEntityAlive*>(who));
 	Fvector const to_monster_center = monster_center - actor_head;
 	Fvector const to_monster_head = monster_head - actor_head;
 	float const max_deviation = angle_between_vectors(to_monster_center, to_monster_head);
@@ -308,7 +309,7 @@ CEntityAlive const* anti_aim_ability::aim_target() const
 
 bool anti_aim_ability::check_update_condition() const
 {
-	if (!m_object->g_Alive() || !g_actor || !Actor()->g_Alive())
+	if (!m_object->g_Alive())
 		return false;
 
 	// coop: the enemy is a player - this machine's actor or a remote player's character
@@ -316,7 +317,8 @@ bool anti_aim_ability::check_update_condition() const
 	if (!who || !who->g_Alive())
 		return false;
 
-	if (!smart_cast<CWeapon*>(Actor()->inventory().ActiveItem()))
+	CInventoryOwner const* owner = smart_cast<CInventoryOwner const*>(who);
+	if (!owner || !smart_cast<CWeapon*>(owner->inventory().ActiveItem()))
 		return false;
 
 	return true;
