@@ -11,10 +11,10 @@ endif()
 
 include(AnomalyGameApp)
 
-// RAYLINK_COOP: the coop hooks are merged into always-compiled stock files (GamePersistent.cpp,
-// script_engine_export.cpp, x_ray_apple.inc, device.cpp, ...), so the app target cannot link
-// without the coop implementations. Review verdict: unsupported combinations are rejected at
-// configure time, not at link time. Supported: -DRAYLINK_COOP=ON (default for the game).
+# RAYLINK_COOP: the coop hooks are merged into always-compiled stock files (GamePersistent.cpp,
+# script_engine_export.cpp, x_ray_apple.inc, device.cpp, ...), so the app target cannot link
+# without the coop implementations. Review verdict: unsupported combinations are rejected at
+# configure time, not at link time. Supported: -DRAYLINK_COOP=ON (default for the game).
 if(ANOMALY_BUILD_APP AND NOT RAYLINK_COOP)
     message(FATAL_ERROR
         "anomaly app: the merged coop hooks require the network core. "
