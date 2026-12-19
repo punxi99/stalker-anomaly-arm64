@@ -94,6 +94,11 @@ void CALifeGraphRegistry::setup_current_level()
 	// Level_ID(..., true). It set the same level again on this thread while the task was loading it: Level_Set on two
 	// threads at once freed "$level$" twice (IGame_Level::Load has the whole story), and even alone it replaced the path
 	// the task was reading. The id is the one found above.
+	// Apple: the Level_ID call itself must stay: it sets "$level$" (and loads the level archive) BEFORE ai().load -
+	// upstream (xray-monolith) has exactly this call here, and without it "$level$" is empty when CLevelGraph resolves
+	// level.ai ("Cannot open level.ai" at the first new game, during the alife spawn processing). In this port there is
+	// no level_load task - the load is synchronous, so nothing races with Level_Set.
+	int levelid = pApp->Level_ID(*(*I).second.name(), "1.0", true);
 	VERIFY3(levelid >= 0, "Level is corrupted or doesn't exist", *(*I).second.name());
 	ai().load(*(*I).second.name());
 }

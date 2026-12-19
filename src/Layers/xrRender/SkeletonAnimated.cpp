@@ -19,6 +19,18 @@ using namespace animation;
 void CBlendInstance::construct()
 {
 	ZeroMemory(this, sizeof(*this));
+#if defined(XR_PLATFORM_APPLE)
+	// b73 zeroes the whole instance: on Windows SRWLOCK's initialized state is all-zero
+	// (SRWLOCK_INIT), so a zeroed lock is valid. The Apple xrSRWLock holds a
+	// std::shared_mutex (a pthread mutex on Darwin), and a zeroed pthread mutex is invalid
+	// there (its signature field is gone): pthread_mutex_lock fails with EINVAL and
+	// std::shared_mutex::lock throws std::system_error, which escapes and terminates the
+	// game ("Unexpected application termination") at the first blend_add - on the level
+	// load, when player_hud::load starts the first animation. Re-initialize the lock after
+	// the zeroing (the Apple xrSRWLock has a trivial destructor, so the stale bits are fine
+	// to forget).
+	new (&blend_lock) xrSRWLock();
+#endif
 }
 
 void CBlendInstance::blend_add(CBlend* H)
