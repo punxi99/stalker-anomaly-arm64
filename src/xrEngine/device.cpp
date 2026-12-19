@@ -236,6 +236,11 @@ void mt_Thread(void* ptr)
 			PROF_EVENT("seqLuaGC");
 			if (psLua_ParallelGC && Device.LuaGC)
 			{
+#ifdef XR_ENGINE_HAS_SCRIPT_SOUND_DEFERRED
+				// coop: only these GC steps may overlap the sound update: the sounds they destroy are collected and
+				// released at the frame join (b73 EngineThreading.cpp: the same scope around its GC lambda)
+				script_sound_deferred::ParallelGCScope gc_scope;
+#endif
 				// Do at least once
 				do
 				{
