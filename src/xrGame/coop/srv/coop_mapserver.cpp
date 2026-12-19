@@ -70,12 +70,27 @@ inline std::map<pid_t, ChildExit>& children()
 
 inline std::mutex& children_mutex() { static std::mutex m; return m; }
 
+inline bool child_wait(pid_t pid, u32 wait_ms, u32* code_out = nullptr); // below (same default on the definition)
+
 inline void kill_all_children()
 {
-	std::lock_guard<std::mutex> guard(children_mutex());
-	for (const auto& child : children())
-		if (!child.second.ended)
-			::kill(child.first, SIGKILL);
+	std::vector<pid_t> to_reap;
+	{
+		std::lock_guard<std::mutex> guard(children_mutex());
+		for (const auto& child : children())
+		{
+			if (!child.second.ended)
+				::kill(child.first, SIGKILL);
+			to_reap.push_back(child.first);
+		}
+	}
+	// The ends are waited for (child_wait takes the lock itself): no child of this host is left a zombie.
+	// Limitation against the Job object's KILL_ON_JOB_CLOSE (documented for the review): this runs at a NORMAL end
+	// of the host only. A host killed outright (SIGKILL to it, a fault before any handler) cannot run it, and its
+	// map servers stay up until they lose the session's link on their own. POSIX has no "job closes with the
+	// parent" primitive; PR_SET_PDEATHSIG is Linux-only and per-child.
+	for (const pid_t pid : to_reap)
+		child_wait(pid, 2000); // a SIGKILLed child is gone at once; the bound is for a process stuck in the kernel
 }
 
 inline void remember_child(pid_t pid)
@@ -92,9 +107,22 @@ inline void remember_child(pid_t pid)
 	}
 }
 
+// A child whose end has been published and consumed (reset of the map server layer): its table record is dropped, so
+// the table holds no finished processes.
+inline void forget_child(pid_t pid)
+{
+	std::lock_guard<std::mutex> guard(children_mutex());
+	children().erase(pid);
+}
+
 // True when the child has ended; its exit code (the engine's own 1/3, or a fault code for a crash, as on Windows) is
 // recorded and given back through `code_out`. wait_ms 0 polls, as WaitForSingleObject(handle, 0) did.
-inline bool child_wait(pid_t pid, u32 wait_ms, u32* code_out = nullptr)
+//
+// One reaper only (review): the table's lock is held across the waitpid, so the check, the reap and the published
+// status are one step. Two waiters of the same child (the world server's frame and the first crash log's copy) can
+// never both call waitpid - the second sees the published end, not an ECHILD whose code 0 would overwrite the real
+// one.
+inline bool child_wait(pid_t pid, u32 wait_ms, u32* code_out) // default argument on the declaration above
 {
 	u64 waited = 0;
 	for (;;)
@@ -110,39 +138,29 @@ inline bool child_wait(pid_t pid, u32 wait_ms, u32* code_out = nullptr)
 					*code_out = it->second.code;
 				return true;
 			}
-		}
-		int status = 0;
-		const pid_t reaped = ::waitpid(pid, &status, WNOHANG);
-		if (reaped == pid)
-		{
-			// a fault keeps the shape of the Windows codes: "not 1 and not 3", and the log line says 0x…, so a signal
-			// goes out as 0xC0000000 + the signal number (0xC0000005, the access violation, keeps standing for a crash)
-			const u32 code = WIFEXITED(status) ? u32(WEXITSTATUS(status)) : u32(0xC0000000u + WTERMSIG(status));
-			std::lock_guard<std::mutex> guard(children_mutex());
-			const auto it = children().find(pid);
-			if (it != children().end())
+			int status = 0;
+			const pid_t reaped = ::waitpid(pid, &status, WNOHANG);
+			if (reaped == pid)
 			{
+				// a fault keeps the shape of the Windows codes: "not 1 and not 3", and the log line says 0x…, so a signal
+				// goes out as 0xC0000000 + the signal number (0xC0000005, the access violation, keeps standing for a crash)
+				const u32 code = WIFEXITED(status) ? u32(WEXITSTATUS(status)) : u32(0xC0000000u + WTERMSIG(status));
 				it->second.ended = true;
 				it->second.code = code;
+				if (code_out)
+					*code_out = code;
+				return true;
 			}
-			if (code_out)
-				*code_out = code;
-			return true;
-		}
-		if (reaped < 0 && errno != EINTR)
-		{
-			// no such child: reaped outside this table (a build that mixes both worlds, or a fork without remember_child);
-			// treat as ended with an unknown code, so no waiter hangs on it
-			std::lock_guard<std::mutex> guard(children_mutex());
-			const auto it = children().find(pid);
-			if (it != children().end())
+			if (reaped < 0 && errno != EINTR)
 			{
+				// no such child: reaped outside this table (a build that mixes both worlds, or a fork without remember_child);
+				// treat as ended with an unknown code, so no waiter hangs on it
 				it->second.ended = true;
 				it->second.code = 0;
+				if (code_out)
+					*code_out = 0;
+				return true;
 			}
-			if (code_out)
-				*code_out = 0;
-			return true;
 		}
 		if (wait_ms == 0 || waited >= wait_ms)
 			return false;
@@ -1557,6 +1575,14 @@ void reset()
 #ifdef _WIN32
 		if (d.process)
 			CloseHandle(d.process);
+#else
+		// the end was ordered with SIGKILL: it is waited for now (child_wait publishes it in the table), so the
+		// session's end leaves no child unreaped; its record is dropped (review: reset did not reap its gone)
+		if (d.process != -1)
+		{
+			coopwin32::child_wait(d.process, 2000);
+			coopwin32::forget_child(d.process);
+		}
 #endif
 	}
 	g.gone.clear();
