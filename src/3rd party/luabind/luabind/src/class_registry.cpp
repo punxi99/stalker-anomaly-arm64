@@ -20,6 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
 // OR OTHER DEALINGS IN THE SOFTWARE.
 #include "luabind_api.h"
+#include <cstdio>
 #include <luabind/lua_include.hpp>
 #include <luabind/luabind.hpp>
 #include <luabind/detail/class_registry.hpp>
@@ -223,11 +224,25 @@ namespace luabind { namespace detail {
 
     void class_registry::add_class(LUABIND_TYPE_INFO info, class_rep* crep)
     {
-        // class is already registered
-		//if (m_classes.find(info) != m_classes.end())
-		//	Msg("*FATAL*: you are trying to register a class twice [%s]", crep->name()); //To XRay Log
+        // b73 semantics: a duplicate registration silently overwrites the previous
+        // class representation (the assert is compiled out in Release builds and the
+        // stock export path registers e.g. CUIActorMenu classes twice, through
+        // UIRegistrator::script_register and a direct call). Keep the overwrite, but
+        // make it explicit and safe in debug builds as well: re-registering the very
+        // same class_rep is a no-op, a different one replaces the old registration
+        // (the stale class_rep is owned by the Lua state and dies with it).
+        map_class<LUABIND_TYPE_INFO, class_rep*, cmp>::iterator existing(
+            m_classes.find(info));
+        if (existing != m_classes.end())
+        {
+            if (existing->second == crep)
+                return;
+            fprintf(stderr,
+                "*WARNING*: luabind: class [%s] is registered twice, overwriting the previous registration\n",
+                crep->name());
+            fflush(stderr);
+        }
 
-        assert((m_classes.find(info) == m_classes.end()) && "you are trying to register a class twice");
         m_classes[info] = crep;
     }
 
