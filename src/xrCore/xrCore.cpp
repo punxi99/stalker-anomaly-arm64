@@ -144,12 +144,18 @@ void xrCore::_initialize(LPCSTR _ApplicationName, LogCallback cb, BOOL init_fs, 
 			Params = xr_strdup(temp);
 		}
 		cmdlineTxt.close();
+		// Anomaly Coop (M3-E, R6): parse the command line into Core.ParamsData (engine-b73 xrCore.cpp L128) —
+		// Core.isDebug()/LocatorAPI hooks read the parsed switches from here on.
+		xrParams::LoadParams();
 	}
 	if (init_fs)
 	{
 		u32 flags = 0;
-		if (0 != strstr(Params, "-build")) flags |= CLocatorAPI::flBuildCopy;
-		if (0 != strstr(Params, "-ebuild")) flags |= CLocatorAPI::flBuildCopy | CLocatorAPI::flEBuildCopy;
+		// Anomaly Coop (M3-E, R6): switch checks moved to ParamsData (engine-b73 xrCore.cpp L133-136)
+		if (Core.ParamsData.test(ECoreParams::build))
+			flags |= CLocatorAPI::flBuildCopy;
+		if (Core.ParamsData.test(ECoreParams::ebuild))
+			flags |= CLocatorAPI::flBuildCopy | CLocatorAPI::flEBuildCopy;
 #ifdef DEBUG
         if (strstr(Params, "-cache")) flags |= CLocatorAPI::flCacheFiles;
         else flags &= ~CLocatorAPI::flCacheFiles;

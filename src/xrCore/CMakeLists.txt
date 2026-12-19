@@ -5,8 +5,7 @@ set(XR_SRC_DIR "${PROJECT_SOURCE_DIR}/src")
 
 # RayLink game-layer additions (M3-B, groups R4/R6/R5 of docs/m0-diff-map.md). The RayLink utils ride the
 # RAYLINK_GAME flag (the network core has RAYLINK_COOP); OFF keeps the single-player build byte-identical.
-# Files whose compile needs RayLink engine hooks that have not merged yet (Core.ParamsData etc., R3) are staged
-# in the tree but not compiled: xrParams.cpp (see docs/m1-core-port.md M3-B).
+# Since M3-E the Core.ParamsData hook has merged and xrParams.cpp compiles (it was staged per M3-B).
 option(RAYLINK_GAME "Build the RayLink game-layer additions (xrCore/xrEngine R4/R5/R6 files)" OFF)
 
 set(XRCORE_SOURCES
@@ -72,12 +71,13 @@ set(XRCORE_SOURCES
     Platform/xrCore_defaults_apple.cpp
 )
 if(RAYLINK_GAME)
-    # R6: RayLink core utils. DateTime.cpp compiles today; xrParams.cpp stays staged until the RayLink
-    # Core.ParamsData hook merges (R3, engine-b73 xrCore.h L344) — magic_enum is already vendored under
-    # "3rd party/magic_enum" for it. The R4 version headers (raylink_version.h, raylink_build.h) and the rest of
+    # R6: RayLink core utils. The Core.ParamsData hook merged (M3-E: xrCore.h member + xr_bitsetflags +
+    # the xrParams::LoadParams call in xrCore.cpp), so xrParams.cpp compiles and is no longer staged.
+    # The R4 version headers (raylink_version.h, raylink_build.h) and the rest of
     # R6 are header-only and reach their consumers through include paths, no source list changes.
     list(APPEND XRCORE_SOURCES
         DateTime.cpp
+        xrParams.cpp
     )
 endif()
 if(ANOMALY_WEB)
