@@ -47,6 +47,9 @@
 #include "InventoryBox.h"
 #include "Pda.h"
 #include "player_hud.h"
+#include "coop/coop_callgate.h"
+#include "coop/coop_health_ledger.h" // coop: who changed the own actor's health
+#include "coop/coop_items.h" // coop: a setter on the decider is the item's new baseline
 #include "script_attachment_manager.h"
 #include "CustomDevice.h"
 
@@ -122,9 +125,35 @@ BIND_FUNCTION10(&object(), CScriptGameObject::Group, CEntity, g_Group, int, -1);
 BIND_FUNCTION10(&object(), CScriptGameObject::GetFOV, CEntityAlive, ffGetFov, float, -1);
 BIND_FUNCTION10(&object(), CScriptGameObject::GetRange, CEntityAlive, ffGetRange, float, -1);
 
+// coop: the health properties and change_* of another's creature are the host's on a client (refused: a "corpse" here
+// that the host does not have, a heal the host never sees; healing an NPC from a client is NPC sync). Our actor's run. A BIND_FUNCTION01 with the gate after the
+// class check.
+#define COOP_GATED_BIND_FUNCTION01(Z, A, B, C, F, I, N) \
+	DECLARE_FUNCTION11(A, void, F) \
+	CAST_OBJECT0(Z, A, B) \
+	if (coop::callgate::client_gate(N, &object()) == coop::calls::Gate::Refuse) \
+		return; \
+	CALL_FUNCTION01(C, I)
+
 BIND_FUNCTION10(&object(), CScriptGameObject::GetHealth, CEntityAlive, conditions().GetHealth, float, -1);
-BIND_FUNCTION01(&object(), CScriptGameObject::SetHealth, CEntityAlive, conditions().SetHealth, float, float);
-BIND_FUNCTION01(&object(), CScriptGameObject::ChangeHealth, CEntityAlive, conditions().ChangeHealth, float, float);
+// coop: health and change_health are COOP_GATED_BIND_FUNCTION01 written out (the
+// same macros, the same call), plus the health ledger (coop/coop_health_ledger.h): which script changed the own actor's
+// health, `health = v` by what it changed, change_health(v) by what it queued for the next condition update.
+DECLARE_FUNCTION11(CScriptGameObject::SetHealth, void, float)
+	CAST_OBJECT0(&object(), CScriptGameObject::SetHealth, CEntityAlive)
+	if (coop::callgate::client_gate("game_object:health", &object()) == coop::calls::Gate::Refuse)
+		return;
+	const float coop_was = l_tpEntity->conditions().GetHealth();
+	l_tpEntity->conditions().SetHealth((float)(f));
+	coop::health_ledger::script_set(l_tpEntity, coop_was);
+}
+DECLARE_FUNCTION11(CScriptGameObject::ChangeHealth, void, float)
+	CAST_OBJECT0(&object(), CScriptGameObject::ChangeHealth, CEntityAlive)
+	if (coop::callgate::client_gate("game_object:change_health", &object()) == coop::calls::Gate::Refuse)
+		return;
+	l_tpEntity->conditions().ChangeHealth((float)(f));
+	coop::health_ledger::script_change(l_tpEntity, (float)(f));
+}
 
 BIND_FUNCTION10(&object(), CScriptGameObject::GetPsyHealth, CEntityAlive, conditions().GetPsyHealth, float, -1);
 BIND_FUNCTION01(&object(), CScriptGameObject::SetPsyHealth, CEntityAlive, conditions().SetPsyHealth, float, float);
@@ -1004,6 +1033,7 @@ void CScriptGameObject::SetCondition(float val)
 	}
 	val -= inventory_item->GetCondition();
 	inventory_item->ChangeCondition(val);
+	coop::items::decider_wrote(inventory_item, coop::owner::Setter::Condition); // coop: the decider's write
 }
 
 float CScriptGameObject::GetPowerCritical() const

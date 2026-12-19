@@ -13,6 +13,8 @@
 #include "string_table.h"
 #include "UIGameCustom.h"
 #include "ui/UICDkey.h"
+#include "coop/coop_join.h" // coop: is_client_cache_save, client_loading_world
+#include "coop/coop_manager.h" // coop: the phase in the line of a dropped start
 
 int g_cl_save_demo = 0;
 extern XRCORE_API bool g_allow_heap_min;
@@ -160,6 +162,18 @@ bool CLevel::net_start2()
 {
 	if (net_start_result_total && m_caServerOptions.size())
 	{
+		// coop: the start
+		// of the client's cached copy of the host's world after the join stopped loading it (left, failed, timed out) is
+		// dropped; net_start6's ordinary failure branch goes to the main menu (ErrNoError: not the multiplayer menu).
+		if (coop::join::is_client_cache_save(g_pGamePersistent->m_game_params.m_game_or_spawn) &&
+			!coop::join::client_loading_world())
+		{
+			Msg("! [coop] the start of the received world is dropped: the join phase is %s",
+			    coop::phase_name(coop::mgr().phase()));
+			m_connect_server_err = xrServer::ErrNoError;
+			net_start_result_total = false;
+			return true;
+		}
 		GameDescriptionData game_descr;
 		if ((m_connect_server_err = Server->Connect(m_caServerOptions, game_descr)) != xrServer::ErrNoError)
 		{
@@ -274,6 +288,8 @@ bool CLevel::net_start6()
 	else
 	{
 		Msg("! Failed to start client. Check the connection or level existance.");
+		if (g_dedicated_server) // coop: no menu to fall back to: the host's process must see this one die, not wait for it
+			FATAL("[coop] map server: the level did not start");
 
 		if (m_connect_server_err == xrServer::ErrConnect && !psNET_direct_connect && !g_dedicated_server)
 		{

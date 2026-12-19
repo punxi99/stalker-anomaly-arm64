@@ -1,6 +1,7 @@
 #pragma once
 #include "object_interfaces.h"
 #include "map_location_defs.h"
+#include "script_export_space.h"
 
 class CMapLocationWrapper;
 class CInventoryOwner;
@@ -47,6 +48,8 @@ public:
 	bool GetMapLocationsForObject(u16 id, xr_vector<CMapLocation*>& res);
 	void OnObjectDestroyNotify(u16 id);
 	void ResetStorage() { m_locations = NULL; m_removed_spots.clear_not_free(); };
+	// coop (R3, Apple-адаптация): b73 регистрирует CMapManager в Lua через map_manager_script.cpp
+	DECLARE_SCRIPT_REGISTER_FUNCTION
 #ifdef DEBUG
 	void					Dump						();
 #endif

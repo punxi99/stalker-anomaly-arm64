@@ -63,6 +63,11 @@
 #include "alife_simulator.h"
 #include "alife_object_registry.h"
 
+#include "xrCoop/coop_prefetch_life.h" // coop: SPAWN_ANTIFREEZE prefetch thread life
+#include "coop/coop_spawn_commit.h" // coop: a discarded local packet has a terminal outcome
+#include "coop/coop_events.h" // coop: an ownership event to an object on its way out runs at a next frame
+#include "xrCoop/srv/coop_operator.h" // coop: op::redact, the command line in the log
+
 #ifdef DEBUG
 #include "level_debug.h"
 #include "ai/stalker/ai_stalker.h"
@@ -81,37 +86,41 @@ u32 lvInterpSteps = 0;
 #ifdef SPAWN_ANTIFREEZE
 BOOL spawn_antifreeze = TRUE;
 BOOL spawn_antifreeze_debug = FALSE;
-static HANDLE prefetch_thread_signal;
-// The prefetcher's life cycle. The flags are not members of CLevel: the thread reads them after ~CLevel() has started, and it used to
-// read a member (closeSignal) of a level that was already gone, and the queues it works on after they were deleted. ~CLevel() sets
-// close, wakes the thread and waits for finished before it frees anything the thread uses.
-static std::atomic<bool> g_prefetch_close{false};
-static std::atomic<bool> g_prefetch_finished{true};
-static std::atomic<bool> g_prefetch_started{false}; // the thread got as far as its first line (thread_spawn() can fail, silently)
-
-static void unpausePrefetchThreadSignal()
+// coop: the thread's life is per level and outlives nothing (xrCoop/coop_prefetch_life.h). The stock code had
+// one static event for every level, a stop flag and a lock inside the CLevel, and ~CLevel freed the containers before it
+// signalled the thread, without waiting: a batch in flight wrote into freed memory (0xC0000374 at level change).
+struct PrefetchLock // xrSRWLock with the names of std::shared_mutex
 {
-	//if (spawn_antifreeze_debug) Msg("prefetch_thread_signal Set");
-	SetEvent(prefetch_thread_signal);
-}
+	xrSRWLock raw;
+	void lock() { raw.AcquireExclusive(); }
+	void unlock() { raw.ReleaseExclusive(); }
+	void lock_shared() { raw.AcquireShared(); }
+	void unlock_shared() { raw.ReleaseShared(); }
+};
 
-static void pausePrefetchThreadSignal()
+class PrefetchEvent // a manual-reset Win32 event, closed by its owner
 {
-	//if (spawn_antifreeze_debug) Msg("prefetch_thread_signal Reset");
-	ResetEvent(prefetch_thread_signal);
-}
+public:
+	PrefetchEvent() : h(CreateEvent(nullptr, TRUE, FALSE, nullptr)) {}
+	~PrefetchEvent()
+	{
+		if (h)
+			CloseHandle(h);
+	}
+	PrefetchEvent(const PrefetchEvent&) = delete;
+	PrefetchEvent& operator=(const PrefetchEvent&) = delete;
+	void set() { SetEvent(h); }
+	void reset() { ResetEvent(h); }
+	bool wait(u32 ms) { return WaitForSingleObject(h, ms) == WAIT_OBJECT_0; }
 
-static void closePrefetchThreadSignal()
-{
-	if (spawn_antifreeze_debug) Msg("prefetch_thread_signal Close");
-	CloseHandle(prefetch_thread_signal);
-}
+private:
+	HANDLE h;
+};
+static_assert(coop::prefetch::kForever == INFINITE, "coop::prefetch::kForever is passed to WaitForSingleObject");
 
-static void createPrefetchThreadSignal()
+struct LevelPrefetchLife : coop::prefetch::Life<PrefetchLock, PrefetchEvent>
 {
-	if (spawn_antifreeze_debug) Msg("prefetch_thread_signal CreateEvent");
-	prefetch_thread_signal = CreateEvent(nullptr, TRUE, FALSE, nullptr);
-}
+};
 
 struct spawn_and_prefetch_events
 {
@@ -119,8 +128,57 @@ struct spawn_and_prefetch_events
     spawn_events_data_map* spawn_events_data = nullptr;
     prefetch_event_queue* prefetch_events = nullptr;
     models_set* prefetched_models = nullptr;
-    bool* closeSignal = nullptr;
-    xrSRWLock* prefetch_lock = nullptr;
+    LevelPrefetchLife* life = nullptr;
+};
+
+// The level's containers as the prefetch thread sees them; coop::prefetch::run calls these under the level's lock.
+struct PrefetchWork
+{
+	using Batch = prefetch_event_queue;
+
+	NET_Queue_Event* spawn_events;
+	spawn_events_data_map* spawn_events_data;
+	prefetch_event_queue* prefetch_events;
+	models_set* prefetched_models;
+
+	bool empty_locked() const
+	{
+		if (!prefetch_events->empty())
+			return false;
+		if (spawn_antifreeze_debug) Msg("[ProcessPrefetchEvents] called, but prefetch_events queue is empty");
+		return true;
+	}
+	void take_locked(Batch& batch)
+	{
+		if (spawn_antifreeze_debug) Msg("[ProcessPrefetchEvents] started, queue size %d", prefetch_events->size());
+		batch.swap(*prefetch_events); // move the events to temp queue, so we can continue processing prefetch_events in the main thread
+	}
+	bool known_locked(const xr_string& model) const { return prefetched_models->find(model) != prefetched_models->end(); }
+	void prefetch(const xr_string& model)
+	{
+		PROF_EVENT("ProcessPrefetchEvents");
+		if (spawn_antifreeze_debug) Msg("[ProcessPrefetchEvents] Prefetching model '%s' for spawn event", model.c_str());
+		::Render->models_PrefetchOne(model.c_str(), false);
+	}
+	void remember_locked(const xr_string& model)
+	{
+		prefetched_models->insert(model); // add model to prefetched models set to avoid double prefetching
+	}
+	void deliver_locked(Batch& batch)
+	{
+		for (auto& E : batch)
+		{
+			spawn_events->insert(E.p); // reinsert the event to spawn_events queue for further processing
+			spawn_events_data->emplace(E.id, E); // store the prefetch event data for later use in ProcessSpawnEvents
+		}
+		if (spawn_antifreeze_debug) Msg("[ProcessPrefetchEvents] finished, spawn_events queue size %d", spawn_events->queue.size());
+	}
+	void leaving(size_t dropped)
+	{
+		if (spawn_antifreeze_debug && dropped)
+			Msg("[ProcessPrefetchEvents] level closing: a batch of %u spawn events in flight dropped", u32(dropped));
+		if (spawn_antifreeze_debug) Msg("[ProcessPrefetchEvents] closeSignal received, destroying thread");
+	}
 };
 
 u16	GetSpawnInfo(NET_Packet& P, u16& parent_id, shared_str& section)
@@ -279,16 +337,15 @@ CLevel::CLevel() :
     spawn_events_data = xr_new<spawn_events_data_map>();
     prefetch_events = xr_new<prefetch_event_queue>();
     prefetched_models = xr_new<models_set>();
-    auto events = new spawn_and_prefetch_events({ spawn_events, spawn_events_data, prefetch_events, prefetched_models, &closeSignal, &prefetch_lock });
-    createPrefetchThreadSignal();
-    g_prefetch_close.store(false);
-    g_prefetch_started.store(false);
-    g_prefetch_finished.store(false);
+    if (spawn_antifreeze_debug) Msg("prefetch_thread_signal CreateEvent");
+    prefetch_life = xr_new<LevelPrefetchLife>(); // this level's own lock and events: no static handle shared between levels
+    prefetch_lock = &prefetch_life->lock.raw;
+    auto events = new spawn_and_prefetch_events({ spawn_events, spawn_events_data, prefetch_events, prefetched_models, prefetch_life });
     thread_spawn(ProcessPrefetchEvents, "Pre-Spawn Prefetcher Thread", 0, events);
     Msg("CLevel::CLevel() Spawn Antifreeze initialized");
 #endif
 
-    Msg("%s", Core.Params);
+    Msg("%s", coop::op::redact(Core.Params).c_str()); // coop: one-time tokens stay out of the log
     //crash_saving::save_impl = crash_saving::_save_impl; // CLevel ready, we can save now
 }
 
@@ -336,29 +393,39 @@ CLevel::~CLevel()
     if (!g_dedicated_server)
         ai().script_engine().remove_script_process(ScriptEngine::eScriptProcessorLevel);
     xr_delete(game);
+    coop::spawn_commit::reset(); // coop: packets discarded with this level can no longer complete a switch
     xr_delete(game_events);
 
 #ifdef SPAWN_ANTIFREEZE
-    // Stop the prefetcher before anything it uses (the queues, the lock, the model pool) goes away: it may be in the middle of
-    // loading a model. This waits for as long as it takes, like a join: a thread that is left running keeps &prefetch_lock (a member
-    // of this level) and the renderer's model pool, both of which are gone once the destructor and the shutdown that follows go on.
-    closeSignal = true;
-    g_prefetch_close.store(true); // signal ProcessPrefetchEvents thread to exit
-    // (the event is set again on every turn: a thread that was between its wake-up and its ResetEvent() would miss a single one)
-    for (int waited_ms = 0; !g_prefetch_finished.load(); ++waited_ms)
+    // coop: stop the ProcessPrefetchEvents thread and wait until it has left, then free what it used. The stock
+    // code freed the containers first and signalled after, without waiting: a batch in flight wrote into freed memory.
     {
-        if (!g_prefetch_started.load() && waited_ms > 5000)
-            break; // the thread was never created
-        unpausePrefetchThreadSignal();
-        Sleep(1);
-        if (waited_ms && waited_ms % 10000 == 0)
-            Msg("* CLevel::~CLevel: still waiting for the spawn prefetcher (%d s)", waited_ms / 1000);
+        const u32 stop_started = GetTickCount();
+        const bool left = coop::prefetch::shutdown(*prefetch_life, coop::prefetch::kStopWaitMs, [this] {
+            xr_delete(spawn_events);
+            xr_delete(spawn_events_data);
+            xr_delete(prefetch_events);
+            xr_delete(prefetched_models);
+            if (spawn_antifreeze_debug) Msg("prefetch_thread_signal Close");
+            xr_delete(prefetch_life); // closes this level's signal and exit events
+        });
+        if (left)
+        {
+            if (spawn_antifreeze_debug) Msg("[~CLevel] prefetch thread stopped in %u ms", GetTickCount() - stop_started);
+        }
+        else
+        {
+            // never free what a live thread may still touch: the containers, the events and the lock are leaked
+            Msg("! [~CLevel] the spawn prefetch thread did not stop in %u ms: its containers and events are leaked",
+                coop::prefetch::kStopWaitMs);
+            spawn_events = nullptr;
+            spawn_events_data = nullptr;
+            prefetch_events = nullptr;
+            prefetched_models = nullptr;
+            prefetch_life = nullptr;
+        }
+        prefetch_lock = nullptr;
     }
-    closePrefetchThreadSignal(); // not by the thread: the loop above may still set the event until it has seen finished
-    xr_delete(spawn_events);
-    xr_delete(spawn_events_data);
-    xr_delete(prefetch_events);
-    xr_delete(prefetched_models);
 #endif
 
     xr_delete(m_pBulletManager);
@@ -504,7 +571,10 @@ void CLevel::cl_Process_Event(u16 dest, u16 type, NET_Packet& P)
 #endif
             ok = false;
         }
-        GO->OnEvent(P, GE_OWNERSHIP_REJECT);
+        // coop: the holder hears "taken out" only of a child that is a game object
+        // here. In single player every child of an online holder is one; on a co-op client it may be none (its spawn was
+        // dropped, its entity is gone), and a box then erased the end of its list, a trader read a null item
+        // (xrCoop/coop_container_rules.h)
         if (ok)
         {
             Game().OnDestroy(GD);
@@ -580,81 +650,14 @@ void CLevel::SortSpawnEventsQueue()
 
 void CLevel::ProcessPrefetchEvents(void* args)
 {
-    g_prefetch_started.store(true);
     auto events = reinterpret_cast<spawn_and_prefetch_events*>(args);
-    auto spawn_events = events->spawn_events;
-    auto spawn_events_data = events->spawn_events_data;
-    auto prefetch_events = events->prefetch_events;
-    auto prefetched_models = events->prefetched_models;
-    auto closeSignal = events->closeSignal;
-    auto prefetch_lock = events->prefetch_lock;
+    PrefetchWork work{ events->spawn_events, events->spawn_events_data, events->prefetch_events, events->prefetched_models };
+    LevelPrefetchLife* life = events->life;
+    delete events;
 
-    while (true)
-    {
-        WaitForSingleObject(prefetch_thread_signal, INFINITE); // wait for prefetch queue event to be signaled
-
-        if (g_prefetch_close.load())
-        {
-            if (spawn_antifreeze_debug) Msg("[ProcessPrefetchEvents] closeSignal received, destroying thread");
-            delete events;
-            g_prefetch_finished.store(true); // the last thing: ~CLevel() closes the event, frees the queues and the lock once it sees this
-            return;
-        }
-
-        {
-            xrSRWLockGuard g(prefetch_lock, true);
-            if (prefetch_events->empty())
-            {
-                if (spawn_antifreeze_debug) Msg("[ProcessPrefetchEvents] called, but prefetch_events queue is empty");
-                pausePrefetchThreadSignal();
-                continue;
-            }
-        }
-
-        PROF_EVENT("ProcessPrefetchEvents")
-            prefetch_event_queue saved_prefetch_events;
-        {
-            xrSRWLockGuard g(prefetch_lock);
-            if (spawn_antifreeze_debug) Msg("[ProcessPrefetchEvents] started, queue size %d", prefetch_events->size());
-            saved_prefetch_events.swap(*prefetch_events); // move the events to temp queue, so we can continue processing prefetch_events in the main thread
-            pausePrefetchThreadSignal();
-        }
-
-        for (const auto& E : saved_prefetch_events)
-        {
-            for (const auto& model : E.models)
-            {
-                bool not_prefetched = false;
-
-                {
-                    xrSRWLockGuard g(prefetch_lock, true);
-                    not_prefetched = prefetched_models->find(model) == prefetched_models->end();
-                }
-
-                if (not_prefetched)
-                {
-                    if (spawn_antifreeze_debug) Msg("[ProcessPrefetchEvents] Prefetching model '%s' for spawn event", model.c_str());
-                    ::Render->models_PrefetchOne(model.c_str(), false);
-
-                    {
-                        xrSRWLockGuard g(prefetch_lock);
-                        prefetched_models->insert(model); // add model to prefetched models set to avoid double prefetching
-                    }
-                }
-            }
-        }
-
-        {
-            xrSRWLockGuard g(prefetch_lock);
-            for (auto& E : saved_prefetch_events)
-            {
-                spawn_events->insert(E.p); // reinsert the event to spawn_events queue for further processing
-                spawn_events_data->emplace(E.id, E); // store the prefetch event data for later use in ProcessSpawnEvents
-            }
-
-            if (spawn_antifreeze_debug) Msg("[ProcessPrefetchEvents] finished, spawn_events queue size %d", spawn_events->queue.size());
-        }
-    }
+    // coop: the stock loop, with the stop protocol of coop_prefetch_life.h (stop flag and signal resets under the
+    // level's lock, early stop between models, no write once closing, `exited` set as the very last action)
+    coop::prefetch::run(*life, work);
 }
 
 // demonized: If called manually, be aware of ProcessPrefetchEvents thread, which may modify spawn_events queue at the same time, maybe fix later
@@ -710,6 +713,7 @@ void CLevel::ProcessSpawnEvents()
                 if (!obj || !obj->m_bOnline)
                 {
                     if (spawn_antifreeze_debug) Msg("![ProcessSpawnEvents] object absent or offline, do not spawn, section %s, obj_id %d, parent_id %d, event_id %d", section.c_str(), obj_id, parent_id, dest);
+                    coop::spawn_commit::discard(P); // coop: the tagged attempt will not reach net_Spawn
                     continue;
                 }
             }
@@ -722,6 +726,7 @@ void CLevel::ProcessSpawnEvents()
 			if (!parent_obj || !parent_obj->m_bOnline)
 			{
 				if (spawn_antifreeze_debug) Msg("![ProcessSpawnEvents] parent object is not in alife, do not spawn, section %s, obj_id %d, parent_id %d, event_id %d", section.c_str(), obj_id, parent_id, dest);
+				coop::spawn_commit::discard(P); // coop: the tagged attempt will not reach net_Spawn
 				continue;
 			}
 		}
@@ -764,7 +769,9 @@ void CLevel::ProcessGameEvents()
 
 //AVO: spawn antifreeze implementation, originally by alpet, reritten by demonized
 #ifdef SPAWN_ANTIFREEZE
-			if (spawn_antifreeze && g_bootComplete)
+			// coop: a map server has no load screen to keep g_bootComplete down while the level's first spawns come: postponed,
+			// its zones would update before the actor stands (a level script would meet db.actor nil on every load)
+			if (spawn_antifreeze && g_bootComplete && (!g_dedicated_server || g_actor))
 			{
 				// Postpone M_EVENT for postponed spawns
 				//if (M_EVENT == ID && PostponedSpawn(dest))
@@ -894,6 +901,14 @@ void CLevel::ProcessGameEvents()
 			case M_EVENT:
 				{
 					PROF_EVENT("ProcessGameEvents M_EVENT");
+					// coop: on a mirror nothing is handed to a game object on its way out (freed by the destroy queue,
+					// what it took would point at it): the event as it came (`it` is past it) runs at a next frame
+					if (coop::events::client_hold_event(dest, type))
+					{
+						xrSRWLockGuard g(prefetch_lock);
+						game_events->queue.push_back(*(it - 1));
+						break;
+					}
 					cl_Process_Event(dest, type, P);
 					break;
 				}
@@ -951,7 +966,7 @@ void CLevel::ProcessGameEvents()
 	{
 		xrSRWLockGuard g(prefetch_lock);
 		prefetch_events->insert(prefetch_events->end(), events_to_prefetch.begin(), events_to_prefetch.end());
-		unpausePrefetchThreadSignal();
+		coop::prefetch::wake_locked(*prefetch_life);
 	}
 #endif
 

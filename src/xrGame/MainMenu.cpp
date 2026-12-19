@@ -1,5 +1,8 @@
 #include "stdafx.h"
 #include "MainMenu.h"
+#include "coop/coop_manager.h"
+#include "xrCoop/coop_ui_rules.h"
+#include "UIGameCustom.h"
 #include "UI/UIDialogWnd.h"
 #include "ui/UIMessageBoxEx.h"
 #include "../xrEngine/xr_IOConsole.h"
@@ -74,6 +77,8 @@ CMainMenu::CMainMenu()
 	g_btnHint = NULL;
 	g_statHint = NULL;
 	m_deactivated_frame = 0;
+	m_lua_retry = false; // coop: one retry of a failed Lua menu
+	m_lua_retried = false;
 
 	m_sPatchURL = "";
 	//m_pGameSpyFull					= NULL;
@@ -173,6 +178,11 @@ extern bool IsGameTypeSingle();
 
 #include "..\..\xrEngine\x_ray.h"
 
+// coop: true while the open menu left the level in seqFrame (co-op session when it opened). Decided
+// when the menu opens and kept until it closes: a session may start or end meanwhile, and the close and the
+// save screenshot must undo exactly what the open did.
+static bool g_coop_menu_world_running = false;
+
 void CMainMenu::Activate(bool bActivate)
 {
 	if (!!m_Flags.test(flActive) == bActivate) return;
@@ -182,7 +192,10 @@ void CMainMenu::Activate(bool bActivate)
 		(m_screenshotFrame == Device.dwFrame + 1))
 		return;
 
-	bool b_is_single = IsGameTypeSingle();
+	// coop: in a session the menu behaves like multiplayer: the world keeps running for everybody
+	if (bActivate)
+		g_coop_menu_world_running = coop::mgr().active();
+	bool b_is_single = IsGameTypeSingle() && !g_coop_menu_world_running;
 
 	if (g_dedicated_server && bActivate) return;
 
@@ -201,7 +214,21 @@ void CMainMenu::Activate(bool bActivate)
 
 		m_Flags.set(flRestoreCursor, GetUICursor().IsVisible());
 
-		if (!ReloadUI()) return;
+		if (!ReloadUI())
+		{
+			// coop: no menu, nothing will take the pause above off: sounds stayed paused, and a second
+			// opening paused them twice
+			Device.Pause(FALSE, FALSE, TRUE, "mm_activate1_failed");
+			// coop: with no world this is the end of the road, the player has a black
+			// window. The menu after a world runs in that world's Lua state (a new one is made only when a world starts),
+			// with all its scripts and whatever they left: db.actor of a destroyed actor, a state a swallowed exception
+			// left half unwound. OnFrame makes a new state, as a world's start does, and opens the menu as the game's start
+			// does. Not here: this may be a call from a script of the state to be closed. Only this opening asks for it
+			// (the reload on a changed screen ratio has the menu's frame and render handlers registered already).
+			if (!g_pGameLevel && !m_lua_retried && !Core.ParamsData.test(ECoreParams::keep_lua))
+				m_lua_retry = true;
+			return;
+		}
 
 		m_Flags.set(flRestoreConsole, Console->bVisible);
 
@@ -274,7 +301,9 @@ void CMainMenu::Activate(bool bActivate)
 			bShowPauseString = m_Flags.test(flRestorePauseStr);
 		}
 
-		if (m_Flags.test(flRestoreCursor))
+		// coop: for a dialog that wants it. A load closes the menu too, and the level it was shown for is gone by then
+		const CUIDialogWnd* top = g_pGameLevel && CurrentGameUI() ? CurrentGameUI()->TopInputReceiver() : nullptr;
+		if (coop::ui_rules::cursor_back_after_menu(!!m_Flags.test(flRestoreCursor), top && top->NeedCursor()))
 			GetUICursor().Show();
 
 		Device.Pause(FALSE, TRUE, TRUE, "mm_deactivate2");
@@ -301,6 +330,7 @@ bool CMainMenu::ReloadUI()
 		m_Flags.set(flActive | flNeedChangeCapture,FALSE);
 		return false;
 	}
+	m_lua_retried = false; // coop: a new start dialog may be retried once again
 	xr_delete(m_startDialog);
 	m_startDialog = smart_cast<CUIDialogWnd*>(dlg);
 	VERIFY(m_startDialog);
@@ -490,6 +520,19 @@ void CMainMenu::StartStopMenu(CUIDialogWnd* pDialog, bool bDoHideIndicators)
 //pureFrame
 void CMainMenu::OnFrame()
 {
+	// coop: see Activate
+	if (m_lua_retry)
+	{
+		m_lua_retry = false;
+		if (!g_pGameLevel && !m_Flags.test(flActive) && !g_dedicated_server)
+		{
+			m_lua_retried = true;
+			Msg("! [menu] the main menu's script failed in the Lua state of the world that ended: a new Lua state is made and the menu is opened again");
+			restart_all();
+			Activate(true);
+			Msg("* [menu] the menu in the new Lua state: %s", m_Flags.test(flActive) ? "opened" : "FAILED again");
+		}
+	}
 	if (m_Flags.test(flNeedChangeCapture))
 	{
 		m_Flags.set(flNeedChangeCapture,FALSE);
@@ -507,7 +550,8 @@ void CMainMenu::OnFrame()
 
 		if (g_pGameLevel && m_Flags.test(flActive))
 		{
-			Device.seqFrame.Remove(g_pGameLevel);
+			if (!g_coop_menu_world_running) // coop: in a session the level never left seqFrame
+				Device.seqFrame.Remove(g_pGameLevel);
 			Device.seqRender.Remove(g_pGameLevel);
 		};
 
@@ -537,10 +581,7 @@ extern u32 g_screenmode;
 
 void CMainMenu::OnDeviceCreate()
 {
-	RECT winRect;
-	GetClientRect(Device.m_hWnd, &winRect);
-	MapWindowPoints(Device.m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
-	ClipCursor(&winRect);
+	Device.UpdateCursorClip(true); // coop: free cursor in windowed menus
 }
 
 
@@ -556,7 +597,8 @@ void CMainMenu::Screenshot(IRender_interface::ScreenshotMode mode, LPCSTR name)
 		xr_strcpy(m_screenshot_name, name);
 		if (g_pGameLevel && m_Flags.test(flActive))
 		{
-			Device.seqFrame.Add(g_pGameLevel);
+			if (!g_coop_menu_world_running) // coop: a second entry, then the Remove above would freeze the world
+				Device.seqFrame.Add(g_pGameLevel);
 			Device.seqRender.Add(g_pGameLevel);
 		};
 		m_screenshotFrame = Device.dwFrame + 1;

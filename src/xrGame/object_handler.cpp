@@ -26,6 +26,7 @@
 #include "stalker_animation_manager.h"
 #include "object_handler_planner_impl.h"
 #include "effectorshot.h"
+#include "coop/coop_world.h"
 
 extern int g_ai_unlimited_ammo;
 
@@ -167,7 +168,9 @@ bool CObjectHandler::goal_reached()
 void CObjectHandler::weapon_bones(int& b0, int& b1, int& b2) const
 {
 	CWeapon* weapon = smart_cast<CWeapon*>(inventory().ActiveItem());
-	if (!weapon || !planner().m_storage.property(ObjectHandlerSpace::eWorldPropertyStrapped))
+	// coop: the strapped state can outlive the weapon it was for, and a pistol has no strap bones: a null name would reach
+	// LL_BoneID. THROW3 below is empty in Release.
+	if (!weapon || !weapon->can_be_strapped() || !planner().m_storage.property(ObjectHandlerSpace::eWorldPropertyStrapped))
 	{
 		if (weapon)
 			weapon->strapped_mode(false);
