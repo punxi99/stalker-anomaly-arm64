@@ -310,6 +310,8 @@ void CActorCondition::UpdateCondition()
 	const float coop_ledger_was = GetHealth(); // coop: the health ledger, a diagnostic
 
 	inherited::UpdateCondition();
+	coop::health_ledger::condition_update(*this, coop_ledger_was);
+	coop::survival::actor_condition_hook(*this);
 
 	if (IsGameTypeSingle())
 		UpdateTutorialThresholds();
@@ -394,11 +396,9 @@ void CActorCondition::AffectDamage_InjuriousMaterialAndMonstersInfluence()
 	{
 		typedef xr_vector<CObject*> monsters;
 
-		for (monsters::const_iterator it = pda->feel_touch.begin();
-		     it != pda->feel_touch.end();
-		     ++it)
+		for (const auto Object : m_object->feel_touch)
 		{
-			CBaseMonster* const monster = smart_cast<CBaseMonster*>(*it);
+			CBaseMonster* const monster = smart_cast<CBaseMonster*>(Object);
 			if (!monster || !monster->g_Alive()) continue;
 
 			psy_influence += monster->get_psy_influence();
