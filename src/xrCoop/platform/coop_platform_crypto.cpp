@@ -15,8 +15,19 @@ namespace coop::platform
 {
 namespace
 {
-// The macOS SecureZeroMemory: memset_s is the wipe the optimizer may not remove (C11 Annex K).
-void wipe(void* p, size_t n) { memset_s(p, n, 0, n); }
+// The macOS SecureZeroMemory: the wipe the optimizer may not remove. memset_s (C11 Annex K) is
+// preferred, but recent Apple SDKs stopped declaring it in <cstring>; when unavailable (or on any
+// other platform), fall back to the volatile-store loop, which the compiler is not allowed to elide.
+void wipe(void* p, size_t n)
+{
+#if defined(__STDC_LIB_EXT1__)
+	memset_s(p, n, 0, n);
+#else
+	volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
+	while (n-- != 0)
+		*v++ = 0;
+#endif
+}
 } // namespace
 
 bool random_bytes(void* out, size_t size)
