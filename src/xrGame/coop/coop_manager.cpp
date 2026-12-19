@@ -319,9 +319,18 @@ const char* Manager::build_id()
 {
 	// Same exe on both sides is the supported setup; engine build + protocol + compile stamp identify it
 	// (engine version, "p" protocol, compile date and time: the build mismatch refusal shows both sides' ids).
+	// A build that must meet a REAL Windows b73 host is compiled with -DRAYLINK_BUILD_ID="<that host's id>"
+	// (CMake: -DRAYLINK_BUILD_ID=..., see cmake/targets/xrGame.cmake): __DATE__/__TIME__ differ per machine and
+	// per OS, and the host refuses a mismatch before the content.
 	static string128 id = "";
 	if (!id[0])
+	{
+#ifdef RAYLINK_BUILD_ID
+		xr_strcpy(id, sizeof(id), RAYLINK_BUILD_ID); // the compatible release's id, fixed at configure time
+#else
 		xr_sprintf(id, "%s p%u %s %s", RAYLINK_ENGINE_VERSION, kProtocolVersion, __DATE__, __TIME__);
+#endif
+	}
 	return id;
 }
 
