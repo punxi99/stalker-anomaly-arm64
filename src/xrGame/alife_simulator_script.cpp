@@ -257,6 +257,7 @@ void kill_entity0(CALifeSimulator* alife, CSE_ALifeMonsterAbstract* monster, con
 
 void kill_entity1(CALifeSimulator* alife, CSE_ALifeMonsterAbstract* monster)
 {
+	if (coop::requests::lua_client_refuse("alife:kill_entity", monster ? monster->ID : ALife::_OBJECT_ID(-1))) return;
 	alife->kill_entity(monster, monster->m_tGraphID, 0);
 }
 
@@ -283,21 +284,25 @@ void CALifeSimulator__set_switch_offline(CALifeSimulator* self, ALife::_OBJECT_I
 // client's copy is frozen; an id it does not have crashed it): refused on a client, run while a host command is applied.
 void add_in_restriction(CALifeSimulator* alife, CSE_ALifeMonsterAbstract* monster, ALife::_OBJECT_ID id)
 {
+	if (coop::requests::lua_client_refuse("alife:add_in_restriction", monster ? monster->ID : ALife::_OBJECT_ID(-1), true)) return;
 	alife->add_restriction(monster->ID, id, RestrictionSpace::eRestrictorTypeIn);
 }
 
 void add_out_restriction(CALifeSimulator* alife, CSE_ALifeMonsterAbstract* monster, ALife::_OBJECT_ID id)
 {
+	if (coop::requests::lua_client_refuse("alife:add_out_restriction", monster ? monster->ID : ALife::_OBJECT_ID(-1), true)) return;
 	alife->add_restriction(monster->ID, id, RestrictionSpace::eRestrictorTypeOut);
 }
 
 void remove_in_restriction(CALifeSimulator* alife, CSE_ALifeMonsterAbstract* monster, ALife::_OBJECT_ID id)
 {
+	if (coop::requests::lua_client_refuse("alife:remove_in_restriction", monster ? monster->ID : ALife::_OBJECT_ID(-1), true)) return;
 	alife->remove_restriction(monster->ID, id, RestrictionSpace::eRestrictorTypeIn);
 }
 
 void remove_out_restriction(CALifeSimulator* alife, CSE_ALifeMonsterAbstract* monster, ALife::_OBJECT_ID id)
 {
+	if (coop::requests::lua_client_refuse("alife:remove_out_restriction", monster ? monster->ID : ALife::_OBJECT_ID(-1), true)) return;
 	alife->remove_restriction(monster->ID, id, RestrictionSpace::eRestrictorTypeOut);
 }
 
@@ -363,14 +368,6 @@ CSE_Abstract* CALifeSimulator__spawn_item2(CALifeSimulator* self, LPCSTR section
 	case coop::calls::Gate::Refuse: return nullptr;
 	case coop::calls::Gate::Run: break;
 	}
-	// coop: no id until the host creates it; a temporary object takes its id now (its alife():register is asked again)
-	switch (coop_create_gate(self, "alife:create", coop::calls::own_spawn(false, coop::callgate::is_own(id_parent)), position, section,
-	            id_parent, coop::calls::Target::NewOfSection, game_vertex_id))
-	{
-	case coop::calls::Gate::Request: return coop::requests::lua_create(section, position, level_vertex_id, game_vertex_id, id_parent, false);
-	case coop::calls::Gate::Refuse: return nullptr;
-	case coop::calls::Gate::Run: break;
-	}
 	if (id_parent == ALife::_OBJECT_ID(-1))
 		return (self->spawn_item(section, position, level_vertex_id, game_vertex_id, id_parent));
 
@@ -408,6 +405,14 @@ CSE_Abstract* CALifeSimulator__spawn_item3(CALifeSimulator* self, LPCSTR section
 	if (reg == true)
 		return CALifeSimulator__spawn_item2(self, section, position, level_vertex_id, game_vertex_id, id_parent); // coop: gated there
 
+	// coop: no id until the host creates it; a temporary object takes its id now (its alife():register is asked again)
+	switch (coop_create_gate(self, "alife:create", coop::calls::own_spawn(false, coop::callgate::is_own(id_parent)), position, section,
+	            id_parent, coop::calls::Target::NewOfSection, game_vertex_id))
+	{
+	case coop::calls::Gate::Request: return coop::requests::lua_create(section, position, level_vertex_id, game_vertex_id, id_parent, false);
+	case coop::calls::Gate::Refuse: return nullptr;
+	case coop::calls::Gate::Run: break;
+	}
 	if (id_parent == ALife::_OBJECT_ID(-1))
 		return (self->spawn_item(section, position, level_vertex_id, game_vertex_id, id_parent));
 
@@ -462,7 +467,7 @@ CSE_Abstract* CALifeSimulator__spawn_on_level2(CALifeSimulator* self, LPCSTR sec
 		if (level_vertex_id == u32(-1))
 			level_vertex_id = graph.vertex(vertex_id)->level_vertex_id();
 	}
-	return (self->spawn_item(section, position, level_vertex_id, game_vertex_id, ALife::_OBJECT_ID(-1)));
+	return (CALifeSimulator__spawn_item(self, section, position, level_vertex_id, game_vertex_id)); // coop: via the gated create path
 }
 
 CSE_Abstract* CALifeSimulator__spawn_on_level(CALifeSimulator* self, LPCSTR section, LPCSTR level_name, const Fvector& position)
