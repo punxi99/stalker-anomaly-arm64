@@ -231,6 +231,8 @@ void CWeaponMagazined::Load(LPCSTR section)
 
 void CWeaponMagazined::FireStart()
 {
+	if (coop::items::client_pending(this))
+		return;
 	if (!IsMisfire())
 	{
 		if (IsValid())
@@ -293,6 +295,8 @@ void CWeaponMagazined::FireEnd()
 
 void CWeaponMagazined::Reload()
 {
+	if (coop::items::client_pending(this))
+		return;
 	inherited::Reload();
 	TryReload();
 }

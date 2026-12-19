@@ -739,7 +739,10 @@ CSE_Abstract* try_to_clone_object(CALifeSimulator* self, CSE_Abstract* object, L
 
 		CSE_ALifeItemWeaponMagazined* clone = smart_cast<CSE_ALifeItemWeaponMagazined*>(absClone);
 		if (!clone)
-			return (0);
+		{
+			coop_discard(self, absClone);
+			return nullptr;
+		}
 
 		clone->wpn_flags = wpnmag->wpn_flags;
 		clone->m_addon_flags = wpnmag->m_addon_flags;
@@ -747,6 +750,11 @@ CSE_Abstract* try_to_clone_object(CALifeSimulator* self, CSE_Abstract* object, L
 		clone->ammo_type = wpnmag->ammo_type;
 		clone->m_upgrades = wpnmag->m_upgrades;
 		clone->set_ammo_elapsed(wpnmag->get_ammo_elapsed());
+		if (!coop::requests::prepare_local_clone(object, absClone))
+		{
+			coop_discard(self, absClone);
+			return nullptr;
+		}
 
 		return bRegister ? reprocess_spawn(self, absClone) : absClone;
 		// (self->server().Process_spawn(packet, clientID));
