@@ -9,6 +9,8 @@ class CGameObject;
 class CCameraBase;
 class CActor;
 class CScriptGameObject;
+class CWeaponStatMgun;
+class CCar;
 
 class CHolderCustom
 {
@@ -35,6 +37,10 @@ public:
 	{
 	}; //called by owner
 	virtual CHolderCustom* cast_holder_custom() { return this; }
+	// coop (R3, Apple-адаптация): cast_* из b73 —smart_cast-доступ к технике из coop-слоя
+	virtual CCar* cast_car() { return nullptr; }
+	virtual CGameObject* cast_game_object() { return nullptr; }
+	virtual CWeaponStatMgun* cast_weapon_stat_mgun() { return nullptr; }
 	bool Engaged() { return m_owner != NULL; }
 	virtual void OnMouseMove(int x, int y) = 0;
 	virtual void OnKeyboardPress(int dik) = 0;

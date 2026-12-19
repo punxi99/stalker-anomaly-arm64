@@ -38,6 +38,7 @@
 #include "stalker_movement_manager_smart_cover.h"
 
 #include "../build_config_defines.h"
+#include "coop/coop_presence.h"
 
 //const float default_hinge_friction = 5.f;//gray_wolf comment
 #ifdef DEBUG
@@ -550,6 +551,8 @@ void CCharacterPhysicsSupport::in_Hit(SHit& H, bool is_killing)
 		//&& Type() == etStalker
 	{
 		m_hit_animations.PlayHitMotion(H.direction(), H.bone_space_position(), H.bone(), m_EntityAlife);
+		// coop: additive, so not in the mirrored animations: a puppet plays its own
+		coop::presence::on_flinch(&m_EntityAlife, H.direction(), H.bone_space_position(), H.bone());
 	}
 
 	if (!(m_pPhysicsShell && m_pPhysicsShell->isActive()))

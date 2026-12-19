@@ -33,6 +33,11 @@
 #include "physics_world_scripted.h"
 #include "alife_simulator.h"
 #include "alife_time_manager.h"
+#include "coop/coop_worldstate.h" // coop: host-owned clock and weather
+#include "coop/coop_callgate.h" // coop: the call gate of a client's script call
+#include "coop/coop_join.h"
+#include "coop/coop_levels.h" // coop: the loaded map of a spawn with no parent
+#include "coop/coop_router.h" // coop: the writer gate of a script write
 #include "UI/UIGameTutorial.h"
 #include "string_table.h"
 #include "ui/UIInventoryUtilities.h"
@@ -172,11 +177,15 @@ float get_weather_weight()
 
 void set_weather_weight(float weight)
 {
+	if (coop::worldstate::refuse_script_weather("level:set_weather_weight")) // coop: the host decides the weather
+		return;
     g_pGamePersistent->Environment().set_lerp(weight);
 }
 
 void set_weather(LPCSTR weather_name, bool forced)
 {
+	if (coop::worldstate::refuse_script_weather("level:set_weather")) // coop: the host decides the weather
+		return;
 #ifdef INGAME_EDITOR
 	if (!Device.editor())
 #endif // #ifdef INGAME_EDITOR
@@ -186,6 +195,8 @@ void set_weather(LPCSTR weather_name, bool forced)
 // demonized: Sets weather and force updates next environment so the interpolation will happen between current environment and next weather's environment
 void set_weather_smooth(LPCSTR weather_name)
 {
+	if (coop::worldstate::refuse_script_weather("level:set_weather_smooth")) // coop: the host decides the weather
+		return;
 #ifdef INGAME_EDITOR
     if (!Device.editor())
 #endif // #ifdef INGAME_EDITOR
@@ -202,6 +213,8 @@ void set_weather_smooth(LPCSTR weather_name)
 
 bool set_weather_fx(LPCSTR weather_name)
 {
+	if (coop::worldstate::refuse_script_weather("level:set_weather_fx")) // coop: the host decides the weather
+		return false;
 #ifdef INGAME_EDITOR
 	if (!Device.editor())
 #endif // #ifdef INGAME_EDITOR
@@ -214,6 +227,8 @@ bool set_weather_fx(LPCSTR weather_name)
 
 bool start_weather_fx_from_time(LPCSTR weather_name, float time)
 {
+	if (coop::worldstate::refuse_script_weather("level:start_weather_fx_from_time")) // coop: the host decides
+		return false;
 #ifdef INGAME_EDITOR
 	if (!Device.editor())
 #endif // #ifdef INGAME_EDITOR
@@ -236,6 +251,8 @@ float get_wfx_time()
 
 void stop_weather_fx()
 {
+	if (coop::worldstate::refuse_script_weather("level:stop_weather_fx")) // coop: the host decides the weather
+		return;
 	g_pGamePersistent->Environment().StopWFX();
 }
 
@@ -280,6 +297,11 @@ float get_time_factor()
 
 void set_game_difficulty(ESingleGameDifficulty dif)
 {
+	// coop: the difficulty is the host's. Nothing in Lua calls this export: the stock sets
+	// it with the console command g_game_difficulty (game_difficulties.script, exec_console_cmd), and that console path
+	// carries the host's factors (coop_settings); CConsole:execute is a world row without a gate.
+	if (coop::callgate::client_gate("level:set_game_difficulty", nullptr) == coop::calls::Gate::Refuse)
+		return;
 	g_SingleGameDifficulty = dif;
 	game_cl_Single* game = smart_cast<game_cl_Single*>(Level().game);
 	VERIFY(game);
@@ -317,6 +339,8 @@ u32 get_time_minutes()
 
 void change_game_time(u32 days, u32 hours, u32 mins)
 {
+	if (coop::worldstate::intercept_time_jump(days, hours, mins)) // coop: a client asks the host instead
+		return;
 	game_sv_Single* tpGame = smart_cast<game_sv_Single *>(Level().Server->game);
 	if (tpGame && ai().get_alife())
 	{
@@ -325,6 +349,7 @@ void change_game_time(u32 days, u32 hours, u32 mins)
 		value *= 1000; //msec		
 		g_pGamePersistent->Environment().ChangeGameTime(fValue);
 		tpGame->alife().time_manager().change_game_time(value);
+		coop::worldstate::note_time_jump(s64(value)); // coop: in a session the sky's sections follow the jump at once
 	}
 }
 
@@ -763,7 +788,7 @@ void disable_input()
 {
 	// "unpress" all keys when we disable level input! (but keep input devices aquired)
 	pInput->DeactivateSoft();
-	g_bDisableAllInput = true;
+	coop::join::set_script_input_disabled(true); // coop: remember the script lock even while the load screen owns input
 #ifdef DEBUG
 	Msg("input disabled");
 #endif // #ifdef DEBUG
@@ -771,7 +796,7 @@ void disable_input()
 
 void enable_input()
 {
-	g_bDisableAllInput = false;
+	coop::join::set_script_input_disabled(false); // coop: record the script unlock without releasing the load screen's input lock
 #ifdef DEBUG
 	Msg("input enabled");
 #endif // #ifdef DEBUG
@@ -788,6 +813,10 @@ bool is_input_captured()
 
 void spawn_phantom(const Fvector& position)
 {
+	coop::callgate::Args coop_args; // coop: a world spawn (filter_spawn refused it too)
+	coop_args.pos = &position;
+	if (coop::callgate::client_gate_own("level:spawn_phantom", false, coop_args) == coop::calls::Gate::Refuse)
+		return;
 	Level().spawn_item("m_phantom", position, u32(-1), u16(-1), false);
 }
 
@@ -2068,6 +2097,26 @@ void g_send(NET_Packet& P, bool bReliable = 0, bool bSequential = 1, bool bHighP
 //can spawn entities like bolts, phantoms, ammo, etc. which normally crash when using alife():create()
 void spawn_section(LPCSTR sSection, Fvector3 vPosition, u32 LevelVertexID, u16 ParentID, bool bReturnItem = false)
 {
+	// coop: as alife():create - into our own inventory a ReqSpawn (filter_spawn), a world
+	// spawn is the host's (filter_spawn refused it too)
+	coop::callgate::Args coop_args;
+	coop_args.pos = &vPosition;
+	coop_args.what = sSection;
+	if (coop::callgate::client_gate_own("level:spawn_item", coop::calls::own_spawn(true, coop::callgate::is_own(ParentID)), coop_args) == coop::calls::Gate::Refuse)
+		return;
+	// coop: the writer gate (coop_router.h writer_refuses) of the parent's root; no parent: a new root of the section's kind on
+	// the loaded map. The id is taken by xrServer::Process_spawn, which asks the own pool.
+	coop::calls::WriteTarget coop_target;
+	coop_target.what = sSection;
+	if (ParentID != u16(-1))
+		coop_target.id = ParentID;
+	else
+	{
+		coop_target.kind = coop::calls::Target::NewOfSection;
+		coop_target.level = coop::levels::my_level();
+	}
+	if (coop::router::writer_refuses("level:spawn_item", coop::writer::WriteOp::Create, coop_target))
+		return;
 	Level().spawn_item(sSection, vPosition, LevelVertexID, ParentID, bReturnItem);
 }
 

@@ -26,6 +26,11 @@
 #include "player_hud.h"
 #include "script_attachment_manager.h"
 
+#include "GametaskManager.h"
+#include "coop/coop_presence.h"
+#include "coop/coop_survival.h"
+#include "../xrEngine/ui_size_policy.h"
+
 extern CUIGameCustom* CurrentGameUI()
 {
 	return g_hud ? HUD().GetGameUI() : nullptr;
@@ -260,6 +265,8 @@ void CHUDManager::RenderUI()
 		if (pUIGame)
 			pUIGame->Render();
 
+		coop::presence::render_hud(); // coop: name tags over other players
+		coop::survival::render_hud(); // coop: wounded / dead / spectator hints
 		UI().RenderFont();
 	}
 
@@ -453,6 +460,15 @@ void CHUDManager::Load()
 
 void CHUDManager::OnScreenResolutionChanged()
 {
+	// coop: never rebuild the game UI on a degenerate device size (ui_size_policy.h): the UI picks its XML
+	// variants by the size at this moment (0x0 gives zone_map.xml, a minimap in the top-left corner). The UI built
+	// before stays; the next size change rebuilds it.
+	if (!ui_size_policy::hud_rebuild_allowed(Device.dwWidth, Device.dwHeight))
+	{
+		Msg("! [coop ui] game UI rebuild skipped: device size %ux%u", Device.dwWidth, Device.dwHeight);
+		return;
+	}
+
 	pUIGame->HideShownDialogs();
 
 	xr_delete(pWpnScopeXml);

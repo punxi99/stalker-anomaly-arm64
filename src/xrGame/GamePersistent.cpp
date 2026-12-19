@@ -1,6 +1,9 @@
 #include "pch_script.h"
 #include "gamepersistent.h"
 #include "xr_level_controller.h"
+#include "coop/coop_manager.h"
+#include "coop/coop_join.h" // coop: hold_loading_screen
+#include "coop/coop_worldstate.h" // coop: a bolt is the host's
 #include "../xrEngine/fmesh.h"
 #include "../xrEngine/xr_ioconsole.h"
 #include "../xrEngine/gamemtllib.h"
@@ -171,6 +174,7 @@ void CGamePersistent::OnAppStart()
 
 void CGamePersistent::OnAppEnd()
 {
+	coop::on_app_end(); // coop: a session ends here, the engine and the log up, not in a static destructor after the log
 	if (m_pMainMenu->IsActive())
 		m_pMainMenu->Activate(false);
 
@@ -187,6 +191,7 @@ void CGamePersistent::OnAppEnd()
 
 void CGamePersistent::Start(LPCSTR op)
 {
+	coop::on_blocking_work(); // coop: a level load starts, keep the session link alive
 	__super::Start(op);
 }
 
@@ -309,6 +314,14 @@ float CGamePersistent::OnRainSound(LPCSTR file)
 		return ambient_hook_volume_mult(funct(file));
 	return 1.0f;
 }
+
+// coop: a device reset (an options change of the resolution, vid_restart) can block the frame loop for 10-20 s with a
+// large mod pack, longer than the session's silence timeout (10 s): the host would drop a client for it. Arming the link hold lets the keep-alive thread answer for the stalled thread; the first frames
+// after the reset (precache) keep it (Manager::frame, coop_link_hold.h).
+void CGamePersistent::OnDeviceResetBegin() { coop::on_blocking_work(); }
+
+// coop: a window switch in exclusive fullscreen blocks the frame loop inside its window message; the next frame lets the hold go
+void CGamePersistent::OnWindowSwitchBegin() { coop::on_blocking_work(); }
 
 void CGamePersistent::WeathersUpdate()
 {
@@ -591,12 +604,14 @@ namespace crash_saving {
 
 void CGamePersistent::game_loaded()
 {
+	if (coop::hold_loading_screen()) return; // coop: a group's loading screens come off together (LoadWait Enter)
 	if (Device.dwPrecacheFrame <= 2)
 	{
 		if (g_pGameLevel &&
 			g_pGameLevel->bReady &&
 			(allow_intro() && psDeviceFlags2.test(rsKeypress)) &&
 			load_screen_renderer.b_need_user_input &&
+			!coop::skip_keypress_on_load() && // coop: no "press any key" in a session / autotest
 			m_game_params.m_e_game_type == eGameIDSingle)
 		{
 			VERIFY(NULL == m_intro);
@@ -623,6 +638,7 @@ void CGamePersistent::game_loaded()
 				 )
 		{
 			Msg("intro_start game_loaded");
+			CUISequencer::PreloadXml(); // coop: no "game_loaded" tutorial here, and that is what reads the file for this Lua state
 
             // demonized: Reset mouse state on loading the game
             pInput->resetMouseState();
@@ -706,6 +722,8 @@ extern CUISequencer* g_tutorial2;
 
 void CGamePersistent::OnFrame()
 {
+	PROF_EVENT("CGamePersistent OnFrame");
+	coop::on_frame(); // coop: network pump on the main thread
 	if (Device.dwPrecacheFrame == 5 && m_intro_event.empty())
 	{
 		m_intro_event.bind(this, &CGamePersistent::game_loaded);
@@ -880,6 +898,15 @@ void CGamePersistent::OnEvent(EVENT E, u64 P1, u64 P2)
 		if (Device.Paused())
 			Device.Pause(FALSE, TRUE, TRUE, "eQuickLoad");
 
+		// coop: the tutorials stop first, while the dialogs they show are still alive (a new game of a mod pack may be a
+		// tempsave plus a quickload). A stop function of a tutorial item calls Lua that touches its window (Show/Hide);
+		// stopped after HideShownDialogs, that window would be gone - an access violation in CallFunctions.
+		if (g_tutorial)
+			g_tutorial->Stop();
+
+		if (g_tutorial2)
+			g_tutorial2->Stop();
+
 		if (CurrentGameUI())
 		{
 			CurrentGameUI()->HideShownDialogs();
@@ -994,7 +1021,11 @@ void CGamePersistent::OnRenderPPUI_PP()
 
 void CGamePersistent::LoadTitle(bool change_tip, shared_str map_name)
 {
-	pApp->LoadStage();
+	coop::on_blocking_work(); // coop: every load stage re-arms the session keep-alive
+    {
+        xrCriticalSectionGuard g(loadTitleCs);
+        pApp->LoadStage();
+    }
 	if (change_tip)
 	{
 		string512 buff;
@@ -1031,7 +1062,8 @@ void CGamePersistent::LoadTitle(bool change_tip, shared_str map_name)
 
 bool CGamePersistent::CanBePaused()
 {
-	return IsGameTypeSingle() || (g_pGameLevel && Level().IsDemoPlay());
+	// coop: in a session the world never pauses, the host's pause would freeze everybody
+	return (IsGameTypeSingle() && !coop::mgr().active()) || (g_pGameLevel && Level().IsDemoPlay());
 }
 
 void CGamePersistent::SetPickableEffectorDOF(bool bSet)

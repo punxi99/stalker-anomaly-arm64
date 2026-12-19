@@ -35,6 +35,24 @@ class CWeapon;
 class CPhysicsShellHolder;
 class NET_Packet;
 class CEatableItem;
+// coop (R3, Apple-адаптация): b73 добавил tail cast_*-виртуалы CInventoryItem (demonized smart_cast-система);
+// объявления возвращаемых типов - как в b73
+class CArtefact;
+class CCustomOutfit;
+class CHelmet;
+class CCustomDetector;
+class CCustomDevice;
+class CWeaponMagazined;
+class CWeaponMagazinedWGrenade;
+class CWeaponBinoculars;
+class CWeaponKnife;
+class CWeaponBM16;
+class CWeaponRPG7;
+class CWeaponRG6;
+class CTorch;
+class CBolt;
+class CPda;
+class CGrenade;
 struct SPHNetState;
 struct net_update_IItem;
 class CFlashlight;
@@ -311,6 +329,23 @@ public:
 	virtual CHudItem* cast_hud_item() { return 0; }
 	virtual CWeaponAmmo* cast_weapon_ammo() { return 0; }
 	virtual CGameObject* cast_game_object() { return 0; }
+	// coop (R3, Apple-адаптация): tail cast_* из b73 (demonized smart_cast); возвращают nullptr, как в b73
+	virtual CArtefact* cast_artefact() { return nullptr; }
+	virtual CCustomOutfit* cast_outfit() { return nullptr; }
+	virtual CHelmet* cast_helmet() { return nullptr; }
+	virtual CCustomDetector* cast_custom_detector() { return nullptr; }
+	virtual CCustomDevice* cast_custom_device() { return nullptr; }
+	virtual CWeaponMagazined* cast_weapon_magazined() { return nullptr; }
+	virtual CWeaponMagazinedWGrenade* cast_weapon_magazined_w_grenade() { return nullptr; }
+	virtual CWeaponBinoculars* cast_weapon_binoculars() { return nullptr; }
+	virtual CWeaponKnife* cast_weapon_knife() { return nullptr; }
+	virtual CWeaponBM16* cast_weapon_bm16() { return nullptr; }
+	virtual CWeaponRPG7* cast_weapon_rpg7() { return nullptr; }
+	virtual CWeaponRG6* cast_weapon_rg6() { return nullptr; }
+	virtual CTorch* cast_torch() { return nullptr; }
+	virtual CBolt* cast_bolt() { return nullptr; }
+	virtual CPda* cast_pda() { return nullptr; }
+	virtual CGrenade* cast_grenade() { return nullptr; }
 
 	////////// upgrades //////////////////////////////////////////////////
 public:

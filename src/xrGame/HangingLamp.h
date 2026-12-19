@@ -53,10 +53,13 @@ public:
 	virtual ~CHangingLamp();
 	void SetLanim(LPCSTR name, bool bFlicker, int flickerChance, float flickerDelay, float framerate);
 	void ResetLanim();
-	void TurnOn();
+	void TurnOn(bool relay = true); // coop: relay=false when the switch is not a word to other machines
 	void TurnOff();
 	bool IsOn() { return m_bState; }
 	bool IsFlickering() { return isFlickering; }
+	// coop: the host's word on this lamp (coop_lamps.h)
+	bool coop_dead() { return !Alive(); }
+	void coop_set(bool on, bool dead);
 	virtual void Load(LPCSTR section);
 	virtual BOOL net_Spawn(CSE_Abstract* DC);
 	virtual void net_Destroy();
