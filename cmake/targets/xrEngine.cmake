@@ -42,12 +42,13 @@ list(APPEND xrengine_sources
 
 # RayLink game-layer additions (M3-B, groups R4/R5 of docs/m0-diff-map.md). Behind RAYLINK_GAME (declared with the
 # same meaning in src/xrCore/CMakeLists.txt) so the single-player build is untouched. Only what compiles today goes
-# into the target: coop_steam_process.cpp (dlopen Steam flat API), coop_host_console.cpp (POSIX terminal console) and,
-# since M3-E (all its hooks landed: g_coop_dedicated, Core.ParamsData, Debug.set_silent_fatal, psSoundSilent),
-# srv/coop_server_process.cpp.
+# into the target: coop_steam_process.cpp (dlopen Steam flat API), coop_host_console.cpp (POSIX terminal console),
+# srv/coop_server_process.cpp (all its hooks landed: g_coop_dedicated, Core.ParamsData, Debug.set_silent_fatal,
+# psSoundSilent) and, since M3-E (the loader is dlopen: bundle Contents/Frameworks, ~/Library/Application Support/
+# RenderDoc, /usr/local/lib), renderdoc_integration.cpp.
 # Staged but NOT compiled: EngineThreading.cpp (b73 profiling macros PROF_THREAD/PROF_EVENT, CEffect_Rain::UpdateItems,
-# ISpatialShared/STYPE_PARTICLE/STYPE_RENDERABLESHADOW — the ISpatial refactor and Rain.h hook are M1-A items),
-# renderdoc_integration.cpp (Win32 loader, needs the dlopen adaptation). Header-only R5 files (coop_process.h,
+# ISpatialShared/STYPE_PARTICLE/STYPE_RENDERABLESHADOW — the ISpatial refactor and Rain.h hook are M1-A items).
+# Header-only R5 files (coop_process.h,
 # sheduler_viewers.h, cursor_policy.h, font_family_rules.h, ui_size_policy.h,
 # coop_motion_library.h, renderdoc_*.h, srv/coop_host_console.h) reach consumers through include paths.
 if(RAYLINK_GAME)
@@ -55,6 +56,7 @@ if(RAYLINK_GAME)
         "${ANOMALY_SRC_DIR}/xrEngine/hostplay/coop_steam_process.cpp"
         "${ANOMALY_SRC_DIR}/xrEngine/srv/coop_host_console.cpp"
         "${ANOMALY_SRC_DIR}/xrEngine/srv/coop_server_process.cpp"
+        "${ANOMALY_SRC_DIR}/xrEngine/renderdoc_integration.cpp"
     )
 endif()
 

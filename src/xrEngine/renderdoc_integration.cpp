@@ -1,7 +1,9 @@
-// apple (M3-B, R5): staged verbatim from engine-b73 (optional per the diff map R5 — it has Win32 dependencies).
-// The loader (LoadLibraryExW/GetModuleHandle/GetFileAttributes) and the Core.ParamsData / Device.m_SecondViewport
-// hooks it reads land with the R3 hook merge; on macOS the loader becomes dlopen("renderdoc.dylib"). Not compiled
-// behind RAYLINK_GAME until then (docs m1-core-port.md, M3-B).
+// apple (M3-E): ported from engine-b73 renderdoc_integration.cpp — the loader is dlopen now. GetModuleHandleW/
+// LoadLibraryExW/GetProcAddress → dlopen("librenderdoc.dylib", RTLD_NOLOAD)/dlopen/RTLD_NOW|RTLD_LOCAL/dlsym (the
+// same flat C API RENDERDOC_API_1_x, renderdoc_app.h is platform-neutral), GetFileAttributesA → stat,
+// GetModuleFileName → _NSGetExecutablePath. The dylib search: the bundle copy rides Contents/Frameworks, the UI
+// copy — ~/Library/Application Support/RenderDoc, plus /usr/local/lib and the dyld default paths. The Win32
+// original is kept verbatim behind _WIN32 (docs m1-core-port.md, M3-E deferred table). Compiled behind RAYLINK_GAME.
 #include "stdafx.h"
 #pragma hdrstop
 
@@ -9,9 +11,22 @@
 #include "renderdoc_app.h"
 #include "IGame_Level.h"
 
+#ifndef _WIN32 // apple / POSIX
+#include <climits>
+#include <cstdlib>
+
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <sys/stat.h>
+#endif
+
 namespace
 {
+#ifdef _WIN32
 	const char* const rdc_capture_folder = "renderdoc\\captures\\";
+#else // apple / POSIX
+	const char* const rdc_capture_folder = "renderdoc/captures/";
+#endif
 
 	RENDERDOC_API_1_7_0* s_rdc_api = nullptr;
 	RENDERDOC_Version s_rdc_version = eRENDERDOC_API_Version_1_0_0;
@@ -21,6 +36,7 @@ namespace
 	string_path s_rdc_capture_template = {};
 	xr_string s_rdc_latest_capture;
 
+#ifdef _WIN32
 	HMODULE rdc_acquire_module()
 	{
 		HMODULE module = GetModuleHandleW(L"renderdoc.dll");
@@ -43,6 +59,57 @@ namespace
 				GetLastError());
 		return module;
 	}
+#else // apple / POSIX
+
+	// RenderDoc for macOS installs as librenderdoc.dylib, same flat C API (RENDERDOC_GetAPI). An already injected
+	// library answers an RTLD_NOLOAD probe; the -renderdoc launch path walks the standard install locations
+	void* rdc_acquire_module()
+	{
+		void* module = dlopen("librenderdoc.dylib", RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
+		if (module || !Core.ParamsData.test(ECoreParams::renderdoc))
+			return module;
+
+		char executable[PATH_MAX] = {};
+		uint32_t size = sizeof(executable);
+		if (_NSGetExecutablePath(executable, &size) != 0)
+			executable[0] = '\0';
+
+		// the bundle copy rides Contents/Frameworks next to Contents/MacOS
+		char bundle_frameworks[PATH_MAX] = {};
+		if (const char* const leaf = strrchr(executable, '/'))
+			snprintf(bundle_frameworks, sizeof(bundle_frameworks), "%.*s/../Frameworks/librenderdoc.dylib",
+				int(leaf - executable), executable);
+
+		const char* const home = std::getenv("HOME");
+		string_path application_support = {};
+		if (home && *home)
+			xr_sprintf(application_support,
+				"%s/Library/Application Support/RenderDoc/librenderdoc.dylib", home);
+
+		const char* const candidates[] = {
+			bundle_frameworks[0] ? bundle_frameworks : nullptr,
+			application_support[0] ? application_support : nullptr,
+			"/usr/local/lib/librenderdoc.dylib",
+			"librenderdoc.dylib" // the dyld default search (DYLD_LIBRARY_PATH, /usr/local/lib, /usr/lib)
+		};
+
+		for (const char* const candidate : candidates)
+		{
+			if (!candidate)
+				continue;
+			module = dlopen(candidate, RTLD_NOW | RTLD_LOCAL);
+			if (module)
+			{
+				Msg("* [RDC] librenderdoc.dylib loaded from %s", candidate);
+				return module;
+			}
+		}
+
+		Msg("~ [RDC] librenderdoc.dylib not loaded from the standard locations (%s), capture disabled",
+			dlerror());
+		return nullptr;
+	}
+#endif
 
 	// GetAPI answers 1 only for a version it implements, so walk down until one is accepted
 	bool rdc_negotiate_api(pRENDERDOC_GetAPI get_api)
@@ -104,6 +171,7 @@ namespace
 		}
 	}
 
+#ifdef _WIN32
 	bool rdc_ensure_directory(const char* path)
 	{
 		VerifyPath(path);
@@ -111,8 +179,18 @@ namespace
 		const DWORD attributes = GetFileAttributesA(path);
 		return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 	}
+#else // apple / POSIX
+	bool rdc_ensure_directory(const char* path)
+	{
+		VerifyPath(path);
+
+		struct stat information = {};
+		return stat(path, &information) == 0 && S_ISDIR(information.st_mode);
+	}
+#endif
 
 	// RenderDoc appends _frameN.rdc to the template and takes a re-apply at any time
+#ifdef _WIN32
 	void rdc_prepare_capture_path()
 	{
 		string_path executable = {};
@@ -127,6 +205,20 @@ namespace
 		char* const extension = strrchr(leaf + 1, '.');
 		if (extension)
 			*extension = 0;
+#else // apple / POSIX
+	void rdc_prepare_capture_path()
+	{
+		// no extension to strip on macOS, the launcher leaf already is the template stem
+		char executable[PATH_MAX] = {};
+		uint32_t size = sizeof(executable);
+		if (_NSGetExecutablePath(executable, &size) != 0)
+			return;
+
+		char* const leaf = strrchr(executable, '/');
+		if (!leaf)
+			return;
+		*leaf = 0;
+#endif
 
 		string_path directory = {};
 		const bool data_root = FS.path_exist("$app_data_root$");
@@ -135,7 +227,11 @@ namespace
 
 		if (!data_root || !rdc_ensure_directory(directory))
 		{
+#ifdef _WIN32
 			xr_sprintf(directory, "%s\\%s", executable, rdc_capture_folder);
+#else // apple / POSIX
+			xr_sprintf(directory, "%s/%s", executable, rdc_capture_folder);
+#endif
 			rdc_ensure_directory(directory);
 			Msg("~ [RDC] engine data root unusable, captures land in %s", directory);
 		}
@@ -205,12 +301,21 @@ void renderdoc_initialize()
 		return;
 	s_rdc_initialized = true;
 
+#ifdef _WIN32
 	const HMODULE module = rdc_acquire_module();
 	if (!module)
 		return;
 
 	const pRENDERDOC_GetAPI get_api =
 		reinterpret_cast<pRENDERDOC_GetAPI>(GetProcAddress(module, "RENDERDOC_GetAPI"));
+#else // apple / POSIX
+	void* const module = rdc_acquire_module();
+	if (!module)
+		return;
+
+	const pRENDERDOC_GetAPI get_api =
+		reinterpret_cast<pRENDERDOC_GetAPI>(dlsym(module, "RENDERDOC_GetAPI"));
+#endif
 	if (!get_api || !rdc_negotiate_api(get_api))
 	{
 		Msg("! [RDC] API negotiation failed, capture disabled");
