@@ -1122,6 +1122,21 @@ void CLocatorAPI::_initialize(u32 flags, LPCSTR target_folder, LPCSTR fs_name)
 				xr_strcpy(mod_id, sizeof(mod_id), id + 5);
 				if (size_t n = xr_strlen(mod_id); n && mod_id[n - 1] == '$')
 					mod_id[n - 1] = 0;
+				// Anomaly Coop: the mod's content folder sits outside $fs_root$: register the alias itself so a
+				// manifest can name a file under it '$mod_<id>\db\...' instead of the absolute path
+				// (FS.root_alias_of, used by relative_to_root in xrGame/coop).
+				{
+					string256 alias, alias_root;
+					xr_strcpy(alias, sizeof(alias), id);
+					xr_strlwr(alias);
+					xr_strcpy(alias_root, sizeof(alias_root), root);
+					xr_strlwr(alias_root);
+					for (char* c = alias_root; *c; ++c)
+						if (*c == '/') *c = '\\';
+					if (!path_exist(alias))
+						pathes.insert(mk_pair(xr_strdup(alias),
+						                      xr_new<FS_Path>(xr_strdup(alias_root), nullptr, nullptr, nullptr, 0)));
+				}
 				const mount_stats st = mount_mod(mod_id, root);
 				Msg("* mod %s: %u archives, %u files in %u folders mounted from gamedata (%.1f ms)%s", mod_id, st.archives, st.files,
 				    st.folders, st.ms, st.skipped ? ", other entries ignored" : "");
@@ -2072,6 +2087,50 @@ FS_Path* CLocatorAPI::get_path(LPCSTR path)
 	PathPairIt P = pathes.find(path);
 	R_ASSERT2(P != pathes.end(), path);
 	return P->second;
+}
+
+bool CLocatorAPI::root_alias_of(LPCSTR virtual_path, string_path& alias_out, size_t& root_len) const
+{
+	// Anomaly Coop: see LocatorAPI.h. Only reads the alias registry.
+	alias_out[0] = 0;
+	root_len = 0;
+	if (!virtual_path || !virtual_path[0])
+		return false;
+	string_path lowered;
+	xr_strcpy(lowered, sizeof(lowered), virtual_path);
+	xr_strlwr(lowered);
+	for (char& c : lowered)
+		if (c == '/') c = '\\';
+	const size_t len = xr_strlen(lowered);
+	size_t best = 0;
+	// the method is const: iterate the registry with const iterators
+	PathConstPairIt best_it = pathes.end();
+	for (PathConstPairIt P = pathes.begin(); P != pathes.end(); ++P)
+	{
+		if (!P->second || !P->second->m_Path || !P->second->m_Path[0])
+			continue;
+		string_path root;
+		xr_strcpy(root, sizeof(root), P->second->m_Path);
+		xr_strlwr(root);
+		for (char& c : root)
+			if (c == '/') c = '\\';
+		const size_t rl = xr_strlen(root);
+		if (rl == 0 || rl > len || strncmp(lowered, root, rl) != 0)
+			continue;
+		// a prefix counts only on a separator boundary (or when the path is the root itself)
+		if (rl < len && lowered[rl - 1] != '\\' && lowered[rl] != '\\')
+			continue;
+		if (rl >= best)
+		{
+			best = rl;
+			best_it = P;
+		}
+	}
+	if (best_it == pathes.end())
+		return false;
+	xr_strcpy(alias_out, sizeof(alias_out), best_it->first);
+	root_len = best;
+	return true;
 }
 
 LPCSTR CLocatorAPI::update_path(string_path& dest, LPCSTR initial, LPCSTR src)

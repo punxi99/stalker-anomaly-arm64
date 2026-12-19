@@ -132,7 +132,9 @@ struct AutoStart
 	bool said = false; // the autostart line went to the log
 } g_auto;
 
-// Path relative to the game root, lowercase, backslashes.
+// Path relative to the game root, lowercase, backslashes. A file mounted outside $fs_root$ (the Monolith overlay
+// archive, a mod's db) has no game root to strip: it is named by its mount's alias ('$monolith_overlay$\...', see
+// FS.root_alias_of) so two machines with the same files in different home directories still agree on the manifest.
 xr_string relative_to_root(LPCSTR full)
 {
 	string_path root;
@@ -144,6 +146,19 @@ xr_string relative_to_root(LPCSTR full)
 	for (char& c : r) if (c == '/') c = '\\';
 	if (!r.empty() && f.compare(0, r.size(), r) == 0)
 		f.erase(0, r.size());
+	else
+	{
+		string_path alias;
+		size_t alias_root_len = 0;
+		if (FS.root_alias_of(f.c_str(), alias, alias_root_len))
+		{
+			xr_string tail = f.substr(alias_root_len);
+			if (!tail.empty() && tail.front() != '\\')
+				tail.insert(0, "\\");
+			f = xr_string(alias) + tail;
+		}
+		// else: a path no registered root owns (should not happen for an archive); it stays absolute in the log only
+	}
 	return f;
 }
 
@@ -190,6 +205,12 @@ void start_text_sizes()
 		return; // nothing to read ahead: manifest() reads what it lists
 	string_path root;
 	FS.update_path(root, "$game_data$", "");
+#ifdef XR_PLATFORM_APPLE
+	// review: the readers walk the real file system, so the root must be the native one (UTF-8 here); the virtual
+	// '\'-separated path is a single odd file name on POSIX and the walk would find nothing (the manifest's own
+	// fallback read hid it). The records' names stay relative; the manifest keeps its '\' separators (NET-01).
+	g_text_sizes.start(std::filesystem::path(root), text_readers(), &text_reader_priority);
+#else
 	// The file system's paths are in the ANSI code page; the readers open files by their wide names.
 	const int n = MultiByteToWideChar(CP_ACP, 0, root, -1, nullptr, 0);
 	if (n <= 1)
@@ -199,6 +220,7 @@ void start_text_sizes()
 		return;
 	wide.resize(size_t(n - 1)); // without the terminator
 	g_text_sizes.start(std::filesystem::path(std::move(wide)), text_readers(), &text_reader_priority);
+#endif
 }
 } // namespace
 
@@ -318,7 +340,7 @@ const PlayerKey& Manager::player_key()
 	string_path fn;
 	FS.update_path(fn, "$app_data_root$", "coop_player.key");
 	bool ok = false;
-	if (FILE* f = std::fopen(fn, "rb"))
+	if (FILE* f = xr_fopen(fn, "rb")) // virtual path with '\': the native one on Apple (review)
 	{
 		ok = std::fread(m_key.data(), 1, m_key.size(), f) == m_key.size();
 		std::fclose(f);
@@ -326,7 +348,7 @@ const PlayerKey& Manager::player_key()
 	if (!ok)
 	{
 		m_key = generate_player_key();
-		if (FILE* f = std::fopen(fn, "wb"))
+		if (FILE* f = xr_fopen(fn, "wb"))
 		{
 			std::fwrite(m_key.data(), 1, m_key.size(), f);
 			std::fclose(f);

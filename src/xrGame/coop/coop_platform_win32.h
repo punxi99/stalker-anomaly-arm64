@@ -12,12 +12,14 @@
 #ifndef _WIN32
 
 #include <fnmatch.h>
+#include <fcntl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 
 #include <cstdio>
+#include <cerrno>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
@@ -50,19 +52,63 @@ inline DWORD GetFileAttributesA(const char* path) { return GetFileAttributes(pat
 inline BOOL SetFileAttributesA(const char* path, DWORD attr) { return SetFileAttributes(path, attr); }
 inline BOOL DeleteFileA(const char* path) { return unlink(xr_native_path(path)) == 0; }
 
-// rename(2) replaces the target atomically, which is what MOVEFILE_REPLACE_EXISTING asks for; the flush of
-// MOVEFILE_WRITE_THROUGH is done by the callers that need it (coop_autosave.cpp flush_to_disk) on the file itself.
-inline BOOL MoveFileExA(const char* from, const char* to, DWORD /*flags*/)
+// The flags keep the Windows contract: MOVEFILE_REPLACE_EXISTING replaces the target atomically (rename(2));
+// without it the target must survive - on Apple renamex_np(RENAME_EXCL) is the atomic no-replace rename (EEXIST,
+// nothing replaced), on other POSIX the name is claimed with link(2) first (atomic, fails with EEXIST), then the
+// source is unlinked. The flush of MOVEFILE_WRITE_THROUGH is done by the callers that need it
+// (coop_autosave.cpp flush_to_disk) on the file itself.
+inline BOOL MoveFileExA(const char* from, const char* to, DWORD flags)
 {
-	return ::rename(xr_native_path(from), xr_native_path(to)) == 0;
+	const char* src = xr_native_path(from);
+	const char* dst = xr_native_path(to);
+	if (flags & MOVEFILE_REPLACE_EXISTING)
+		return ::rename(src, dst) == 0;
+#ifdef __APPLE__
+	return ::renamex_np(src, dst, RENAME_EXCL) == 0; // EEXIST when the target is there: nothing was replaced
+#else
+	if (::link(src, dst) != 0)
+		return FALSE; // EEXIST when the target is there: nothing was replaced
+	::unlink(src);
+	return TRUE;
+#endif
 }
 
 inline BOOL CopyFileA(const char* from, const char* to, BOOL fail_if_exists)
 {
 	namespace fs = std::filesystem;
 	std::error_code ec;
-	if (fail_if_exists && fs::exists(xr_native_path(to), ec))
-		return FALSE; // the Windows call's "fail if the target is there" (GetLastError reads errno afterwards)
+	if (fail_if_exists)
+	{
+		// The no-overwrite contract holds against a concurrent writer too: the target's name is claimed first
+		// (O_EXCL, atomic - EEXIST when it is there, nothing was replaced), the content is copied into the claim.
+		// A copy that fails midway leaves the partial target, like the Windows call can; no existing file is
+		// ever replaced. (GetLastError reads errno afterwards.)
+		const char* dst_path = xr_native_path(to);
+		const int fd = ::open(dst_path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+		if (fd < 0)
+			return FALSE;
+		FILE* out = ::fdopen(fd, "wb");
+		if (!out)
+		{
+			::close(fd);
+			return FALSE;
+		}
+		FILE* in = xr_fopen(from, "rb");
+		if (!in)
+		{
+			std::fclose(out);
+			return FALSE;
+		}
+		char buffer[64 * 1024];
+		size_t got;
+		while ((got = std::fread(buffer, 1, sizeof(buffer), in)) > 0)
+			if (std::fwrite(buffer, 1, got, out) != got)
+				break;
+		const BOOL ok = (got == 0 && !std::ferror(in) && !std::ferror(out)) ? TRUE : FALSE;
+		std::fclose(out);
+		std::fclose(in);
+		return ok;
+	}
 	if (!fs::copy_file(xr_native_path(from), xr_native_path(to), fs::copy_options::overwrite_existing, ec))
 		return FALSE;
 	return TRUE;
