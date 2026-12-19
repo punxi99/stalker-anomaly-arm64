@@ -282,7 +282,9 @@ void play_particles(const shared_str& sect, LPCSTR key, const Fvector& pos, cons
 	m.k.set(dir);
 	Fvector::generate_orthonormal_basis(m.k, m.j, m.i);
 	m.c.set(pos);
-	intrusive_ptr<CParticlesObject> ps = Particles::Details::Create(name, TRUE);
+	// b73 uses Particles::Details::Create + intrusive_ptr (PS_instance refactor); the apple port
+	// keeps the stock CParticlesObject::Create raw-pointer API (CPS_Instance owns the lifetime).
+	CParticlesObject* ps = CParticlesObject::Create(name, TRUE);
 	if (!ps)
 		return;
 	ps->UpdateParent(m, zero_vel);

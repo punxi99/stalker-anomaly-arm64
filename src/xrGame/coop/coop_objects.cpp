@@ -1123,8 +1123,9 @@ void explode_fallback(const ExplodeEntry& x)
 	m.c.y += 0.1f;
 	if (pSettings->line_exist(sect, "explode_particles"))
 	{
-		intrusive_ptr<CParticlesObject> ps = Particles::Details::Create(pSettings->r_string(sect, "explode_particles"), TRUE);
-		if (ps.get())
+		// b73: Particles::Details::Create + intrusive_ptr; apple keeps the stock raw-pointer API.
+		CParticlesObject* ps = CParticlesObject::Create(pSettings->r_string(sect, "explode_particles"), TRUE);
+		if (ps)
 		{
 			ps->UpdateParent(m, Fvector().set(0.f, 0.f, 0.f));
 			ps->Play(false);
