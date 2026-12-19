@@ -15,6 +15,9 @@ class ENGINE_API IRender_ObjectSpecific;
 class ENGINE_API CCustomHUD;
 class NET_Packet;
 class CSE_Abstract;
+// Anomaly Coop (M3-E, R3): forward-declared for the CObject cast_* hooks below (engine-b73 xr_object.h L47/L54)
+class CSpaceRestrictor;
+class CLevelChanger;
 
 //-----------------------------------------------------------------------------------------------------------
 #define CROW_RADIUS (30.f)
@@ -143,6 +146,11 @@ public:
 	ICF ICollisionForm* CFORM() const { return collidable.model; }
 	virtual CObject* dcast_CObject() { return this; }
 	virtual IRenderable* dcast_Renderable() { return this; }
+
+	// Anomaly Coop (M3-E, R3): CObject-level cast hooks from engine-b73 xr_object.h L233/L240 (the minimal
+	// subset the coop layer calls directly on CObject*; the full demonized cast_* block stays deferred to M1-A)
+	virtual CSpaceRestrictor* cast_restrictor() { return nullptr; }
+	virtual CLevelChanger* cast_level_changer() { return nullptr; }
 
 	// Anomaly Coop (M3-C, R3): out of line (xr_object.cpp) — invokes CObjectList::relcase_visual_invoke
 	virtual void OnChangeVisual();
