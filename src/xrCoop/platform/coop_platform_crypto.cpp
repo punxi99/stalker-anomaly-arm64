@@ -1,7 +1,10 @@
 // Anomaly Coop — the macOS implementation of the platform crypto primitives (SEC-01):
 // SecRandomCopyBytes (Security.framework) for random bytes, CommonCrypto CC_SHA256 for the digest.
 // The bool contract, the zeroed output on failure and the wiped key block are the b73 ones
-// (the BCrypt versions in coop_session.cpp, see docs/m0-platform-deps.md §3).
+// (the BCrypt versions in coop_session.cpp, see docs/m0-platform-deps.md §3). The SHA-256 context
+// itself is wiped on every exit path too (a review fix): it buffers a partial copy of the input
+// (the player key), and on an Update failure CC_SHA256_Final is skipped — nothing else would
+// clear it.
 #include "coop_platform_crypto.h"
 
 #if defined(__APPLE__)
@@ -27,18 +30,33 @@ void wipe(void* p, size_t n)
 	while (n-- != 0)
 		*v++ = 0;
 #endif
-}
+	}
+
+	// Wipes the SHA-256 context on scope exit, whatever the result: the context buffers up to 64 bytes
+	// of the input (the player key), and on a failed Update CC_SHA256_Final is never called, so an
+	// unwiped context would keep a copy of the key on the stack. The optimizer may not elide it —
+	// wipe() is the same barrier the key block goes through.
+	struct ctx_wipe
+	{
+		CC_SHA256_CTX* ctx;
+		~ctx_wipe() { wipe(ctx, sizeof(CC_SHA256_CTX)); }
+	};
 } // namespace
 
 bool random_bytes(void* out, size_t size)
 {
+	// On failure only `false` is promised: SecRandomCopyBytes (like BCryptGenRandom before it) does
+	// not guarantee anything about the buffer contents on a refusal.
 	return SecRandomCopyBytes(kSecRandomDefault, size, out) == errSecSuccess;
 }
 
 bool sha256(const void* data, size_t size, std::array<uint8_t, 32>& out)
 {
+	// `out` is zeroed independently of everything below: on any failure path the caller must see
+	// "no digest" (key_digest_hex), and the context wipe must not depend on it.
 	out.fill(0);
 	CC_SHA256_CTX ctx;
+	ctx_wipe ctx_guard{&ctx};
 	if (CC_SHA256_Init(&ctx) != 1)
 		return false;
 	// CC_SHA256_Update takes the bytes piecewise: the input goes through a stack block, wiped after
@@ -60,6 +78,8 @@ bool sha256(const void* data, size_t size, std::array<uint8_t, 32>& out)
 	if (!ok)
 		out.fill(0);
 	return ok;
+	// ctx_wipe::~ctx_wipe clears the context here, on every path (success, Update refusal,
+	// Final refusal).
 }
 } // namespace coop::platform
 
