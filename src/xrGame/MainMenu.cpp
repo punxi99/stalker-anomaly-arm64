@@ -518,6 +518,7 @@ void CMainMenu::StartStopMenu(CUIDialogWnd* pDialog, bool bDoHideIndicators)
 }*/
 
 //pureFrame
+extern void restart_all(); // alife_simulator.cpp: what a world's start does to the Lua state (M3-E: extern decl restored, engine-b73 MainMenu.cpp L520)
 void CMainMenu::OnFrame()
 {
 	// coop: see Activate
