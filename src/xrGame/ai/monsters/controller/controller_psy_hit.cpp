@@ -42,14 +42,6 @@ void CControllerPsyHit::reinit()
 	VERIFY(m_stage[2]);
 	m_stage[3] = skel->ID_Cycle_Safe("psy_attack_3");
 	VERIFY(m_stage[3]);
-	const CEntityAlive* who = pick_target();
-	m_coop_target = who && who != Actor() ? who->ID() : u16(-1); // coop: a tube on a remote player plays on his machine
-	turn_to(who);
-	if (remote_target())
-	{
-		coop::monster_fx::host_hold(m_coop_target, m_object->ID());
-		coop::monster_fx::host_send(who, m_object, coop::monster_fx::kControllerTube, coopPrepare, 0.f);
-	}
 	m_current_index = 0;
 
 	m_time_last_tube = 0;
@@ -103,6 +95,14 @@ void CControllerPsyHit::activate()
 	m_man->path_stop(this);
 	m_man->move_stop(this);
 
+	const CEntityAlive* who = pick_target();
+	m_coop_target = who && who != Actor() ? who->ID() : u16(-1); // coop: a tube on a remote player plays on his machine
+	turn_to(who);
+	if (remote_target())
+	{
+		coop::monster_fx::host_hold(m_coop_target, m_object->ID());
+		coop::monster_fx::host_send(who, m_object, coop::monster_fx::kControllerTube, coopPrepare, 0.f);
+	}
 
 	//////////////////////////////////////////////////////////////////////////
 	m_current_index = 0;
@@ -324,11 +324,7 @@ void CControllerPsyHit::glide_actor(float motion_time)
 	float const dest_fov = 10.f;
 
 	Actor()->Cameras().AddCamEffector(xr_new<CControllerPsyHitCamEffector>(eCEControllerPsyHit, src_pos, target_pos,
-	                                                                       m_man->animation().motion_time(
-		                                                                       m_stage[1], m_object->Visual()),
-	                                                                       base_fov, dest_fov));
-
-	smart_cast<CController *>(m_object)->draw_fire_particles();
+	                                                                       motion_time, base_fov, dest_fov));
 
 	dir.sub(src_pos, target_pos);
 	dir.normalize();
@@ -346,15 +342,6 @@ void CControllerPsyHit::glide_actor(float motion_time)
 	Actor()->u_EventSend(P);
 
 	m_blocked = true;
-
-	//////////////////////////////////////////////////////////////////////////
-	// set direction
-	SControlDirectionData* ctrl_dir = (SControlDirectionData*)m_man->data(this, ControlCom::eControlDir);
-	VERIFY(ctrl_dir);
-	ctrl_dir->heading.target_speed = 3.f;
-	ctrl_dir->heading.target_angle = m_man->direction().angle_to_target(Actor()->Position());
-
-	//////////////////////////////////////////////////////////////////////////
 }
 
 void CControllerPsyHit::death_glide_end()
