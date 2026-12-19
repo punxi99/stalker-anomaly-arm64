@@ -577,9 +577,12 @@ void CLevel::cl_Process_Event(u16 dest, u16 type, NET_Packet& P)
         // (xrCoop/coop_container_rules.h)
         if (ok)
         {
+            GO->OnEvent(P, GE_OWNERSHIP_REJECT);
             Game().OnDestroy(GD);
             GD->OnEvent(P, GE_DESTROY);
         }
+        else
+            Msg("[coop] destroy of %u held by %u: no game object here, the holder is not told", u32(id), u32(dest));
     }
 }
 
