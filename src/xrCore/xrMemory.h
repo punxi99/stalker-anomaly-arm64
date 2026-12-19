@@ -75,9 +75,9 @@ public:
 #endif // DEBUG_MEMORY_NAME
 	void mem_free(void* p);
 
-	pso_MemCopy* mem_copy;
-	pso_MemFill* mem_fill;
-	pso_MemFill32* mem_fill32;
+	pso_MemCopy* mem_copy = xrMemCopy_x86; // constant: statically initialized (see xrMemory_pso.h)
+	pso_MemFill* mem_fill = xrMemFill_x86;
+	pso_MemFill32* mem_fill32 = xrMemFill32_x86;
 };
 
 extern XRCORE_API xrMemory Memory;
