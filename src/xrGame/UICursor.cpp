@@ -12,6 +12,7 @@ CUICursor::CUICursor()
 	: m_static(NULL), m_b_use_win_cursor(false)
 {
 	bVisible = false;
+	Device.m_ui_cursor_visible = false; // coop: free cursor in windowed menus
 	vPrevPos.set(0.0f, 0.0f);
 	vPos.set(0.f, 0.f);
 	InitInternal();
@@ -22,9 +23,27 @@ CUICursor::CUICursor()
 //--------------------------------------------------------------------
 CUICursor::~CUICursor()
 {
+	Device.m_ui_cursor_visible = false; // coop: free cursor in windowed menus
 	xr_delete(m_static);
 	Device.seqRender.Remove(this);
 	Device.seqResolutionChanged.Remove(this);
+}
+
+// coop: free cursor in windowed menus
+// bVisible is the one fact "a menu / inventory / PDA / dialog is open" (the main menu, StartMenu / StopMenu,
+// CleanInternals and the scripts all go through Show / Hide). xrEngine cannot see xrGame, so the device keeps a copy:
+// CRenderDevice::UpdateCursorClip lets the system cursor out of a windowed game window while it is set. Show and Hide
+// are the only writers of bVisible, so the copy cannot drift; the constructor and the destructor clear it as well.
+void CUICursor::Show()
+{
+	bVisible = true;
+	Device.m_ui_cursor_visible = true;
+}
+
+void CUICursor::Hide()
+{
+	bVisible = false;
+	Device.m_ui_cursor_visible = false;
 }
 
 void CUICursor::OnScreenResolutionChanged()
@@ -146,5 +165,6 @@ void CUICursor::SetUICursorPosition(Fvector2 pos)
 	p.y = iFloor(vPos.y / (UI_BASE_HEIGHT / (float)Device.clientHeight));
 	if (m_b_use_win_cursor)
 		ClientToScreen(Device.m_hWnd, (LPPOINT)&p);
-	SetCursorPos(p.x, p.y);
+	if (!g_dedicated_server) // coop: the cursor of the desktop is the player's
+		SetCursorPos(p.x, p.y);
 }

@@ -39,6 +39,8 @@
 #include "pch_script.h"
 #include "script_game_object.h"
 #include "ai/stalker/ai_stalker.h"
+#include "coop/coop_items.h"
+#include "coop/coop_hud_motion.h" // Anomaly Coop: a fire bone the HUD model lacks
 
 #define WEAPON_REMOVE_TIME		60000
 #define ROTATION_TIME			0.25f
@@ -1633,6 +1635,7 @@ void CWeapon::SpawnAmmo(u32 boxCurr, LPCSTR ammoSect, u32 ParentID)
 	if (!m_ammoTypes.size()) return;
 	if (OnClient()) return;
 	m_bAmmoWasSpawned = true;
+	if (coop::items::client_spawn_ammo(this, boxCurr, ammoSect, ParentID)) return; // coop: the host creates the boxes
 
 	int l_type = 0;
 	l_type %= m_ammoTypes.size();
@@ -3373,7 +3376,7 @@ Fmatrix CWeapon::RayTransform()
 	{
 		// If we're in first-person, use the HUD item transform
 		matrix = hi->m_item_transform;
-		matrix.mulB_43(hi->m_model->LL_GetTransform(measures.m_fire_bone));
+		matrix.mulB_43(hi->m_model->LL_GetTransform(coop::hud_models::item_bone(hi->m_model, measures.m_fire_bone, hi->m_sect_name.c_str(), "fire_bone"))); // coop: a fire bone the model lacks is read from its root bone
 		matrix.mulB_43(Fmatrix().translate(measures.m_fire_point_offset));
 	}
 	else

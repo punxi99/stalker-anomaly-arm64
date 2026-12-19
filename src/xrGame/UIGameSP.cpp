@@ -1,4 +1,6 @@
 #include "pch_script.h"
+#include "coop/coop_manager.h"
+#include "coop/coop_trade.h"
 #include "uigamesp.h"
 #include "actor.h"
 #include "level.h"
@@ -170,7 +172,9 @@ void CUIGameSP::StartTrade(CInventoryOwner* pActorInv, CInventoryOwner* pOtherOw
 
 	//---- before trade mode ---------------------------
 	::luabind::functor<bool> funct1;
-	if (ai().script_engine().functor("actor_menu_inventory.CUIActorMenu_OnMode_Trade", funct1))
+	// coop: Anomaly's Lua window wherever its trades reach the decider (a copy: scripts\coop_trade_window.script),
+	// else the engine window below; coop::trade::lua_trade_window_allowed logs which one and why
+	if (coop::trade::lua_trade_window_allowed() && ai().script_engine().functor("actor_menu_inventory.CUIActorMenu_OnMode_Trade", funct1))
 	{
 		CGameObject* GO = smart_cast<CGameObject*>(pOtherOwner);
 		if (funct1(GO->lua_game_object()))
@@ -344,6 +348,7 @@ bool CChangeLevelWnd::OnKeyboardAction(int dik, EUIMessages keyboard_action)
 }
 
 bool g_block_pause = false;
+static BOOL g_coop_change_level_timer = TRUE; // coop: Show paused the game timer (no session when it opened)
 
 void CChangeLevelWnd::Show()
 {
@@ -358,12 +363,13 @@ void CChangeLevelWnd::Show()
 
 
 	g_block_pause = true;
-	Device.Pause(TRUE, TRUE, TRUE, "CChangeLevelWnd_show");
+	g_coop_change_level_timer = coop::mgr().active() ? FALSE : TRUE; // coop: no world pause in a session
+	Device.Pause(TRUE, g_coop_change_level_timer, TRUE, "CChangeLevelWnd_show");
 	bShowPauseString = FALSE;
 }
 
 void CChangeLevelWnd::Hide()
 {
 	g_block_pause = false;
-	Device.Pause(FALSE, TRUE, TRUE, "CChangeLevelWnd_hide");
+	Device.Pause(FALSE, g_coop_change_level_timer, TRUE, "CChangeLevelWnd_hide"); // coop: undo what Show did
 }

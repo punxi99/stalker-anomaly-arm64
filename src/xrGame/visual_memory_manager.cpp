@@ -27,6 +27,8 @@
 #include "client_spawn_manager.h"
 #include "memory_manager.h"
 #include "ai/monsters/basemonster/base_monster.h"
+#include "coop/coop_ai.h"
+#include "coop/coop_monster_fx.h"
 
 float g_ai_vision_speed_boost = 1.0f;
 
@@ -322,7 +324,10 @@ float CVisualMemoryManager::object_luminocity(const CGameObject* game_object) co
 {
 	if (!smart_cast<CEntityAlive const*>(game_object)) //Alundaio
 		return (1.f);
-	float luminocity = const_cast<CGameObject*>(game_object)->ROS()->get_luminocity();
+	float luminocity;
+	if (!coop::npc_ai::player_luminocity(game_object, luminocity) && // coop: a remote player's render light is stale off the host's screen
+	    !coop::npc_ai::creature_luminocity(game_object, luminocity)) // coop: so is any creature's near a far player
+		luminocity = const_cast<CGameObject*>(game_object)->ROS()->get_luminocity();
 	float power = log(luminocity > .001f ? luminocity : .001f) * current_state().m_luminocity_factor;
 	return (exp(power));
 }
@@ -389,6 +394,12 @@ CNotYetVisibleObject* CVisualMemoryManager::not_yet_visible_object(const CGameOb
 		if (I == m_not_yet_visible_objects.end())
 			return (0);
 		return (&*I);
+		// coop: the same for a remote player, whose machine has no vision to ask: the host tells it
+		if (m_object && coop::monster_fx::host_wants_seen())
+			for (const CNotYetVisibleObject& seen : m_not_yet_visible_objects)
+				coop::monster_fx::host_seen(m_object, seen.m_object,
+				                            clampr(seen.m_value / visibility_threshold(), 0.f, 1.f));
+
 	STOP_PROFILE
 }
 
@@ -471,6 +482,11 @@ bool CVisualMemoryManager::should_ignore_object(CObject const* object) const
 	{
 		return true;
 	}
+
+	if (coop::npc_ai::ghost(object)) // coop: a map server's actor is nobody
+		return true;
+	if (coop::npc_ai::debug_unseen(object)) // coop: the server's debug, invisible to the AI (ai_ignore_actor per player)
+		return true;
 
 #ifndef MASTER_GOLD
 	if ( smart_cast<CActor const*>(object) && psAI_Flags.test(aiIgnoreActor) )

@@ -106,8 +106,7 @@ class CWeaponStatMgun : public CPhysicsShellHolder,
 #endif
                         public CShootingObject
 {
-private:
-	typedef CPhysicsShellHolder inheritedPH;
+private:	typedef CPhysicsShellHolder inheritedPH;
 	typedef CHolderCustom inheritedHolder;
 	typedef CShootingObject inheritedShooting;
 
@@ -135,6 +134,8 @@ private:
 	//casts
 public:
 	virtual CHolderCustom* cast_holder_custom() { return this; }
+	virtual CGameObject* cast_game_object() { return this; } // coop: тоже в b73 — снимает неоднозначность двух баз
+	virtual CWeaponStatMgun* cast_weapon_stat_mgun() { return this; }
 
 	//general
 public:
