@@ -304,6 +304,9 @@ void CUIWindow::DetachChild(CUIWindow* pChild)
 		return;
 
 	erase_capture_subtree(pChild);
+	// coop: a detached child is no keyboard capturer: AutoDelete frees it at the next Update, and the next key or capture would reach it
+	if (m_pKeyboardCapturer == pChild)
+		m_pKeyboardCapturer = NULL;
 
 	//.	SafeRemoveChild			(pChild);
 	WINDOW_LIST_it it = std::find(m_ChildWndList.begin(), m_ChildWndList.end(), pChild);

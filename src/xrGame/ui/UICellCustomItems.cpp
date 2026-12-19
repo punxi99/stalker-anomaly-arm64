@@ -78,8 +78,16 @@ CUIInventoryCellItem::CUIInventoryCellItem(CInventoryItem* itm)
 	LPCSTR condbar = READ_IF_EXISTS(pSettings, r_string, itm->m_section_id, "condition_bar", NULL);
 	if (condbar)
 	{
-		CUIXml uiXml;
-		uiXml.Load(CONFIG_PATH, UI_PATH, "actor_menu_item.xml");
+		// coop: parsed once, as CUICellItem::init already does with the same file. A load per cell would read the file
+		// and run it through the script XML hook (a mod may re-parse it in Lua) for every item of every list fill (a mod
+		// may give nearly every item a condition_bar): a hitch on each trade window rebuild.
+		static CUIXml uiXml;
+		static bool isXmlReady = false;
+		if (!isXmlReady)
+		{
+			uiXml.Load(CONFIG_PATH, UI_PATH, "actor_menu_item.xml");
+			isXmlReady = true;
+		}
 		CUIXmlInit::InitProgressBar(uiXml, condbar, 0, m_pConditionState);
 	}
 }
