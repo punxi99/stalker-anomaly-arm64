@@ -293,6 +293,11 @@ void instrument_reset()
 }
 void instrument_render(CGameObject* obj, IDSGraphManager* DM)
 {
+	// R7 deferred: the apple render pipeline still calls the legacy no-argument renderable_Render(),
+	// so no IDSGraphManager reaches this hook yet. The prop visual is created and cached here, the
+	// actual DM->add_Dynamic activates with the b73 renderable_Render(IDSGraphManager*) refactor.
+	if (!DM)
+		return;
     auto it=g_present.find(obj->ID());
     if (it==g_present.end() || it->second->owner!=obj || !alive(obj)) return;
     Presentation& p=*it->second;

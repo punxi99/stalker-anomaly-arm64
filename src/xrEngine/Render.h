@@ -153,6 +153,7 @@ public:
 // definition (Target)
 class ENGINE_API IRender_Target
 {
+
 public:
 	virtual void set_blur(float f) = 0;
 	virtual void set_gray(float f) = 0;
@@ -178,6 +179,46 @@ public:
 
 //////////////////////////////////////////////////////////////////////////
 // definition (Renderer)
+// Anomaly Coop b73: the dynamic-space graph interface (b73 xrEngine/Render.h L198–231, verbatim).
+// The apple renderers (R1–R4/Metal) do not implement it yet — the b73 renderable_Render(IDSGraphManager*)
+// refactor is the R7 render-zone merge (docs/m1-core-port.md, deferred). Declared here so the coop
+// layer (coop_instrument) compiles against the real b73 contract.
+class ENGINE_API IDSGraphManager
+{
+public:
+	enum
+	{
+		fl_deffered,
+		fl_forward,
+		fl_wmarks,
+		fl_normal,
+		fl_shmap,
+		fl_invisible,
+		fl_hud,
+		fl_cam,
+		fl_max,
+	};
+	IRenderable* val_pObject = nullptr;
+	bool i_mask[fl_max]{}; //deffered,forward,wmarks,normal,shmap,val_invisible,val_hud,val_cam_attached
+
+	virtual void add_Static(IRenderVisual* pVisual, CFrustum& frustum, u32 planes) = 0;
+	virtual void add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform) = 0;
+
+	virtual void set_Object(IRenderable* O = nullptr) = 0;
+	IRenderable* get_Object() { return val_pObject; }
+
+	virtual void set_HUD(bool V = false) { i_mask[fl_hud]=V; }
+	virtual bool get_HUD() { return i_mask[fl_hud]; }
+
+	// Anomaly
+	virtual void set_CamAttached(bool V) { i_mask[fl_cam] = V; }
+	virtual bool get_CamAttached() { return i_mask[fl_cam]; }
+
+	virtual void set_Invisible(bool V = false) { i_mask[fl_invisible] = V; }
+
+	virtual IDSGraphManager* dcast_IPortalTraverser() { return this; }
+};
+
 class ENGINE_API IRender_interface
 {
 public:
