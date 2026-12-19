@@ -70,14 +70,19 @@ set(XRCORE_SOURCES
     Platform/xrMemory_apple.cpp
     Platform/xrCore_defaults_apple.cpp
 )
+# R6: RayLink core utils. The Core.ParamsData hook merged (M3-E: xrCore.h member + xr_bitsetflags +
+# the xrParams::LoadParams call in xrCore.cpp), so xrParams.cpp compiles and is no longer staged.
+# xrParams.cpp is NOT behind the RAYLINK_GAME flag: the Core.ParamsData hooks in xrCore.h are always
+# compiled (M3-E) and reference the xrParams definitions (review: OFF-сборка самодостаточна).
+list(APPEND XRCORE_SOURCES
+    xrParams.cpp
+)
 if(RAYLINK_GAME)
-    # R6: RayLink core utils. The Core.ParamsData hook merged (M3-E: xrCore.h member + xr_bitsetflags +
-    # the xrParams::LoadParams call in xrCore.cpp), so xrParams.cpp compiles and is no longer staged.
-    # The R4 version headers (raylink_version.h, raylink_build.h) and the rest of
-    # R6 are header-only and reach their consumers through include paths, no source list changes.
+    # The rest of R6 (DateTime.cpp) gates with the coop game layer. The R4 version headers
+    # (raylink_version.h, raylink_build.h) are header-only and reach their consumers through
+    # include paths, no source list changes.
     list(APPEND XRCORE_SOURCES
         DateTime.cpp
-        xrParams.cpp
     )
 endif()
 if(ANOMALY_WEB)

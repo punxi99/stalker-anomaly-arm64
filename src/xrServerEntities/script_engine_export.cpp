@@ -284,7 +284,9 @@ void export_classes	(lua_State *L)
 	CUIActorMenu::script_register(L);
 	//UIHintWindow::script_register(L);
 	CUIListBox::script_register(L);
+#ifdef RAYLINK_COOP
 	coop_script_registrator::script_register(L); // coop: `coop` namespace
+#endif
 	//CUIMainIngameWnd::script_register(L);
 	//CUIPdaWnd::script_register(L);
 
