@@ -216,7 +216,8 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
 	string_path file_name;
 	CSavedGameWrapper::saved_game_full_name(save_name, file_name); // coop: also resolves the private join cache
 
-	xr_strcpy(g_last_saved_game, save_name);
+	if (!coop::join::is_client_cache_save(save_name)) // coop: the private cache must not become "continue" (b73)
+		xr_strcpy(g_last_saved_game, save_name);
 	xr_strcpy(g_bug_report_file, file_name);
 
 	IReader* stream;

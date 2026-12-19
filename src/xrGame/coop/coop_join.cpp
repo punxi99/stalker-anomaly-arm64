@@ -145,7 +145,7 @@ u32 g_mirror_generation = 0; // g_world_generation of the world loaded from a ho
 bool read_file(LPCSTR path, std::vector<u8>& out)
 {
 	out.clear();
-	FILE* f = std::fopen(path, "rb");
+	FILE* f = xr_fopen(path, "rb"); // virtual path with '\' separators: translate to the native one on Apple
 	if (!f)
 		return false;
 	std::fseek(f, 0, SEEK_END);

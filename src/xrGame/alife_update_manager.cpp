@@ -340,7 +340,8 @@ void CALifeUpdateManager::load(LPCSTR game_name, bool no_assert, bool new_only)
 	size_t									memory_usage = Memory.mem_usage();
 #endif
 
-	xr_strcpy(g_last_saved_game, game_name);
+	if (!coop::join::is_client_cache_save(game_name)) // coop: the private cache must not become "continue" (b73)
+		xr_strcpy(g_last_saved_game, game_name);
 
 	if (new_only || !CALifeStorageManager::load(game_name))
 	{
