@@ -15,6 +15,7 @@
 #include <cmath>
 #include <fstream>
 #include <set>
+#include <map>
 #include <string>
 
 namespace Gfx = AppleShell::Graphics;
@@ -25,6 +26,7 @@ int g_bypass = 0;              // > 0 while the profile itself runs commands: th
 int g_defaults = 0;            // > 0 while default_controls runs (DefaultsScope)
 bool g_user_config = false;    // user.ltx is being read
 bool g_applied = false;        // the profile has been applied once (mode changes re-apply from then on)
+std::set<std::string> g_mac_config; // commands supplied by the player during startup
 std::set<std::string> g_refused;       // commands already reported
 std::set<std::string> g_stale_in_user; // locked commands user.ltx set (all of them: cfg_save writes every setting)
 std::vector<std::pair<std::string, std::string>> g_user_lines; // name and value of each of them the profile has a value for (compared at the end:
@@ -95,6 +97,40 @@ std::string StampPath()
 }
 
 // ---- console commands ----------------------------------------------------------------------------------------------------------
+
+bool g_simple = false;
+std::map<std::string, std::string> g_manual;
+
+class CCC_GfxControls : public IConsole_Command
+{
+public:
+    CCC_GfxControls(LPCSTR name) : IConsole_Command(name) {}
+    void Execute(LPCSTR args) override
+    {
+        const std::string value = LowerName(args);
+        if (value != "simple" && value != "advanced")
+        {
+            InvalidSyntax();
+            return;
+        }
+        const bool simple = value == "simple";
+        if (g_simple == simple)
+            return;
+        g_simple = simple;
+        if (!g_applied || g_user_config)
+            return;
+        if (g_simple)
+            xr_gfx::ApplyProfile("simple controls");
+        else
+        {
+            for (const auto& entry : g_manual)
+                RunSetting(entry.first, entry.second);
+            g_manual.clear();
+        }
+    }
+    void Status(TStatus& s) override { xr_strcpy(s, g_simple ? "simple" : "advanced"); }
+    void Info(TInfo& i) override { xr_strcpy(i, "simple | advanced"); }
+};
 
 class CCC_GfxMode : public IConsole_Command
 {
@@ -189,10 +225,19 @@ namespace xr_gfx
 {
 void RegisterCommands()
 {
+    if (IsMac()) { CMD1(CCC_GfxControls, "gfx_controls"); }
     CMD1(CCC_GfxMode, "gfx_mode");
     CMD1(CCC_GfxFps, "gfx_fps");
     CMD1(CCC_GfxProfile, "gfx_profile");
     CMD4(CCC_Float, "ui_text_scale", &ps_ui_text_scale, 0.75f, 1.5f); // the player's text size (GameFont.cpp), takes effect at the next vid_restart
+}
+
+const char* ManualValue(const char* command)
+{
+    if (!g_simple || g_manual.empty())
+        return nullptr;
+    auto it = g_manual.find(command);
+    return it == g_manual.end() ? nullptr : it->second.c_str();
 }
 
 bool LocksActive() { return Gfx::LocksActive(); }
@@ -219,6 +264,8 @@ DefaultsScope::~DefaultsScope()
 
 bool Refuse(const char* command, const char* args)
 {
+    if (g_user_config && !g_defaults && !g_bypass && IsMac() && args && *args)
+        g_mac_config.insert(LowerName(command));
     if (g_bypass || !Gfx::LocksActive() || !Gfx::IsLocked(command))
         return false;
     if (g_defaults)
@@ -248,10 +295,30 @@ void ApplyProfile(const char* why)
         return;
     EngineProbe probe;
     const std::vector<Gfx::Setting> settings = Gfx::Settings(probe);
-    size_t unknown = 0;
+    size_t unknown = 0, applied = 0;
     std::string unknown_list;
     for (const Gfx::Setting& s : settings)
     {
+        // Preserve the manual values under a temporary preset. Window size,
+        // render scale and screen mode are never members of the Mac profile.
+        if (IsMac() && LocksActive() && !IsLocked(s.key.c_str()))
+        {
+            if (!g_simple || s.key == "r__upscaler" || s.key == "r__upscale_sharpness" || s.key == "rs_v_sync")
+            {
+                if (g_applied || g_mac_config.count(s.key))
+                    continue;
+            }
+            else if (!g_manual.count(s.key))
+            {
+                if (auto* command = Console->GetCommand(s.key.c_str()))
+                {
+                    IConsole_Command::TStatus value{};
+                    command->Status(value);
+                    if (*value)
+                        g_manual.emplace(s.key, value);
+                }
+            }
+        }
         if (!Console->GetCommand(s.key.c_str()))
         {
             ++unknown;
@@ -262,14 +329,18 @@ void ApplyProfile(const char* why)
         if (s.key == "renderer" && g_applied)
             continue;
         RunSetting(s.key, s.value);
+        ++applied;
     }
-    Report("* graphics profile %s applied (%s): %zu settings, mode %s, frame cap %d%s%s", Gfx::ProfileId().c_str(), why, settings.size() - unknown,
+    Report("* graphics profile %s applied (%s): %zu settings, mode %s, frame cap %d%s%s", Gfx::ProfileId().c_str(), why, applied,
         Gfx::ToString(Gfx::CurrentMode()), Gfx::EffectiveFrameCap(), unknown ? ", not in this build: " : "", unknown_list.c_str());
     g_applied = true;
 }
 
 void BeginUserConfig()
 {
+    g_simple = false;
+    g_manual.clear();
+    g_mac_config.clear();
     g_user_config = Gfx::LocksActive();
     g_stale_in_user.clear();
     g_user_lines.clear();
@@ -324,6 +395,7 @@ void EndUserConfig()
         Report("* graphics: starting values for the player's settings applied (%s)", want.c_str());
     }
     ApplyProfile("start");
+    g_mac_config.clear();
 }
 } // namespace xr_gfx
 

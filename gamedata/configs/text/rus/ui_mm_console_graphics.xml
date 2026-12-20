@@ -12,19 +12,19 @@
 		<text>Quality: the best picture at a steady 40 frames per second (30 on a 60 Hz display, 60 on a Mac). Performance: lower render resolution for a locked 60 frames per second, or 120 on a 120 Hz Mac display.</text>
 	</string>
 	<string id="ui_mm_lst_gfx_mode_quality">
-		<text>Quality</text>
+		<text>Качество</text>
 	</string>
 	<string id="ui_mm_lst_gfx_mode_performance">
-		<text>Performance</text>
+		<text>Производительность</text>
 	</string>
 	<string id="ui_mm_gfx_fps">
-		<text>Frame rate</text>
+		<text>Ограничение FPS</text>
 	</string>
 	<string id="ui_mm_gfx_fps_desc">
-		<text>Limits the frame rate to a rate the display shows evenly. Auto uses the mode's rate: Quality 40 on a 120 Hz iPad display, 30 on a 60 Hz one, 60 on a Mac; Performance 60 (120 on a 120 Hz Mac display).</text>
+		<text>Максимальная частота кадров. Автоматический лимит зависит от устройства и частоты экрана.</text>
 	</string>
 	<string id="ui_mm_lst_gfx_fps_auto">
-		<text>Auto</text>
+		<text>Авто</text>
 	</string>
 	<string id="ui_mm_lst_gfx_fps_30">
 		<text>30 fps</text>
@@ -39,15 +39,69 @@
 		<text>120 fps</text>
 	</string>
 	<string id="ui_mm_gfx_brightness">
-		<text>Brightness</text>
+		<text>Яркость</text>
 	</string>
 	<string id="ui_mm_gfx_brightness_desc">
-		<text>Overall brightness of the picture.</text>
+		<text>Общая яркость изображения.</text>
 	</string>
 	<string id="ui_mm_gfx_text_scale">
-		<text>Text size</text>
+		<text>Размер текста</text>
 	</string>
 	<string id="ui_mm_gfx_text_scale_desc">
-		<text>Size of the text in menus and on the HUD. The text follows the screen's height by itself; this makes it larger or smaller still. Applies when the video restarts.</text>
+		<text>Размер текста в меню и на экране игры. Изменится после перезапуска видео.</text>
+	</string>
+	<string id="ui_mm_gfx_scale">
+		<text>Разрешение рендера</text>
+	</string>
+	<string id="ui_mm_gfx_scale_desc">
+		<text>При 0.70 игра рисует сцену в 70% от ширины и высоты экрана. Интерфейс остаётся чётким. Меньшее значение повышает FPS.</text>
+	</string>
+	<string id="ui_mm_gfx_upscaler">
+		<text>Масштабирование</text>
+	</string>
+	<string id="ui_mm_gfx_upscaler_desc">
+		<text>Метод увеличения изображения при масштабе рендера ниже 1.00.</text>
+	</string>
+	<string id="ui_mm_lst_gfx_bilinear">
+		<text>Билинейное</text>
+	</string>
+	<string id="ui_mm_lst_gfx_metalfx">
+		<text>MetalFX</text>
+	</string>
+	<string id="ui_mm_gfx_sharpness">
+		<text>Резкость</text>
+	</string>
+	<string id="ui_mm_gfx_sharpness_desc">
+		<text>Усиливает детализацию после масштабирования. При 0 эффект отключён.</text>
+	</string>
+	<string id="ui_mm_gfx_resolution">
+		<text>Размер окна</text>
+	</string>
+	<string id="ui_mm_gfx_resolution_desc">
+		<text>В режиме без рамки используется весь экран. Чтобы изменить нагрузку на видеокарту, настройте масштаб рендера.</text>
+	</string>
+	<string id="ui_mm_gfx_controls">
+		<text>Режим настроек</text>
+	</string>
+	<string id="ui_mm_lst_gfx_simple">
+		<text>Простой</text>
+	</string>
+	<string id="ui_mm_lst_gfx_advanced">
+		<text>Расширенный</text>
+	</string>
+	<string id="ui_mm_gfx_preset">
+		<text>Пресет графики</text>
+	</string>
+	<string id="ui_mm_gfx_independent">
+		<text>Смена пресета не влияет на разрешение рендера. При возврате в расширенный режим восстановятся ручные настройки.</text>
+	</string>
+	<string id="ui_mm_video_basic_gfx_controls_desc">
+		<text>Простой режим предлагает два пресета. В расширенном режиме можно настроить каждый эффект отдельно.</text>
+	</string>
+	<string id="ui_mm_video_basic_render_scale_desc">
+		<text>При 100% разрешение сцены совпадает с разрешением экрана. Уменьшение масштаба повышает FPS. Интерфейс остаётся чётким.</text>
+	</string>
+	<string id="ui_mm_video_basic_gfx_mode_desc">
+		<text>Качество улучшает тени и дальность прорисовки. Производительность снижает нагрузку на видеокарту.</text>
 	</string>
 </string_table>

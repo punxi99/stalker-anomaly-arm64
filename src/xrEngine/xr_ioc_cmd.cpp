@@ -342,7 +342,16 @@ public:
 			IWriter* F = FS.w_open(cfg_full_name);
 			CConsole::vecCMD_IT it;
 			for (it = Console->Commands.begin(); it != Console->Commands.end(); it++)
+			{
+				#ifdef XR_PLATFORM_APPLE
+				if (const char* value = xr_gfx::ManualValue(it->second->Name()))
+				{
+					F->w_printf("%s %s\r\n", it->second->Name(), value);
+					continue;
+				}
+				#endif
 				it->second->Save(F);
+			}
 			FS.w_close(F);
 			Msg("Config-file [%s] saved successfully", cfg_full_name);
 		}

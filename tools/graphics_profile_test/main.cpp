@@ -131,8 +131,24 @@ void TestLocks()
         Check(!G::IsLocked(open), (std::string(open) + " is not locked").c_str());
 
     G::Init(Mac("Apple M2 Pro", 2, 19, 32, 120.0f), options);
-    Check(G::IsLocked("r2_sun_quality"), "Mac: sun quality locked");
-    Check(!G::IsLocked("vid_mode") && !G::IsLocked("rs_screenmode"), "Mac: window and display mode stay the player's");
+    for (const char* key : {"r2_sun_quality", "r__render_scale", "r__detail_radius", "vid_mode", "rs_screenmode"})
+        Check(!G::IsLocked(key), (std::string("Mac: editable ") + key).c_str());
+    for (const char* key : {"r4_hdr10_on", "r3_msaa", "r4_enable_tessellation", "r__framelimit"})
+        Check(G::IsLocked(key), (std::string("Mac: restricted ") + key).c_str());
+
+    for (G::Mode mode : {G::Mode::Quality, G::Mode::Performance})
+    {
+        G::SetMode(mode);
+        const auto settings = G::Settings(WithUpscaler());
+        const auto without = G::Settings(NoCommands());
+        for (const char* key : {"r__render_scale", "vid_mode", "rs_screenmode"})
+            Check(!Value(settings, key) && !Value(without, key), (std::string("Mac preset preserves ") + key).c_str());
+        const bool quality = mode == G::Mode::Quality;
+        const char* sun = Value(settings, "r2_sun_quality");
+        const char* radius = Value(settings, "r__detail_radius");
+        Check(sun && !strcmp(sun, quality ? "st_opt_medium" : "st_opt_low"), "mac-pro sun quality");
+        Check(radius && !strcmp(radius, quality ? "100" : "75"), "mac-pro grass radius");
+    }
 
     options.unlocked = true;
     G::Init(Mac("Apple M2 Pro", 2, 19, 32), options);

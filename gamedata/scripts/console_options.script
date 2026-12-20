@@ -93,9 +93,211 @@ end
 
 -- Reduces `options` (ui_options.options) to the console menu. Call after every script has added to it and before the options
 -- are indexed (ui_options.init_opt_coder).
+local function simple()
+	return (ui_options.opt_temp["video/basic/gfx_controls"] or get_console_cmd(0,"gfx_controls")) == "simple"
+end
+
+local function advanced() return not simple() end
+
+local function scale_text(scale)
+	local d = device()
+	local function pixels(side)
+		if scale >= 0.999 then return side end
+		return math.max(64, math.floor((side * scale + 0.5) / 2) * 2)
+	end
+	return string.format("%s   %d x %d", game.translate_string("ui_mm_gfx_scale"), pixels(d.width), pixels(d.height))
+end
+
+local hooks_installed = false
+local function install_mac_hooks()
+	if hooks_installed then return end
+	hooks_installed = true
+	local ui = ui_options.UIOptions
+	local tree, branch, update, accept = ui.Register_Tree, ui.Callback_Tree, ui.Update, ui.On_Accept
+	local radio, current = ui.Register_Radio, ui.GetCurrentValue
+	-- The stock labels are sized for three short choices. Give each of
+	-- the two preset names room to fit on one line in Russian.
+	function ui:Register_Radio(xml, handler, path, opt, v, typ, flags)
+		if path == "video/basic" and opt == "gfx_mode" then
+			local original = xml
+			xml = {
+				InitStatic = function(_,...) return original:InitStatic(...) end,
+				InitCheck = function(_,...) return original:InitCheck(...) end,
+				InitTextWnd = function(_,name,parent)
+					local label = original:InitTextWnd(name,parent)
+					local pos = label:GetWndPos()
+					label:SetWndPos(vector2():set(pos.x - 20, pos.y))
+					label:SetWndSize(vector2():set(label:GetWidth() + 40, label:GetHeight()))
+					return label
+				end,
+			}
+		end
+		return radio(self,xml,handler,path,opt,v,typ,flags)
+	end
+	-- Preview the saved manual values before Apply, without mutating the
+	-- running renderer. Cancel can then leave the active preset untouched.
+	function ui:GetCurrentValue(path, opt, v)
+		if v.cmd and ui_options.opt_temp["video/basic/gfx_controls"] == "advanced"
+				and ui_options.opt_temp[path .. "/" .. opt] == nil then
+			local saved = gfx_manual_value(v.cmd)
+			if saved ~= "" then
+				if v.val == 1 then return saved == "on" or saved == "1" end
+				if v.val == 2 then return tonumber(saved) end
+				return saved
+			end
+		end
+		return current(self,path,opt,v)
+	end
+	local hidden = {
+		video = { advanced = true },
+		["modded_exes/visual"] = { graphics = true, particles = true },
+	}
+	-- The stock menu caches each column by path. Keep its two layouts
+	-- separate while all controls continue to use their normal setting IDs.
+	function ui:Register_Tree(tr,path,group,idx)
+		if hidden[path] then
+			if path == "video" then self.mac_video_group = group end
+			local compact = simple()
+			local key = path .. "_compact"
+			local other = self.tree[tr] and self.tree[tr][compact and path or key]
+			if other then other:Show(false) end
+			if compact then
+				local filtered = {}
+				for _,page in ipairs(group) do
+					if not hidden[path][page.id] then filtered[#filtered+1] = page end
+				end
+				path, group = key, filtered
+			end
+			if tr == 2 then self.mac_compact = compact end
+		end
+		return tree(self,tr,path,group,idx)
+	end
+	function ui:Callback_Tree(tr,path,group,ctrl,i)
+		return branch(self,tr,(path:gsub("_compact/", "/")),group,ctrl,i)
+	end
+	function ui:Update()
+		update(self)
+		if self.last_path ~= "video/basic" then return end
+		-- Never delete the radio control from inside its own click callback.
+		if self.mac_video_group and self.mac_compact ~= simple() then
+			self:Register_Tree(2,"video",self.mac_video_group,1)
+			self:UpdatePending()
+		end
+		local slider = self._Track["video/basic/render_scale"]
+		local cap = self._Cap.video_basic_render_scale
+		if cap and slider and self.mac_scale_control ~= slider then
+			self.mac_scale_control = slider
+			self.mac_scale_value = nil
+		end
+		if cap and slider and self.mac_scale_value ~= slider.value then
+			self.mac_scale_value = slider.value
+			cap:TextControl():SetText(scale_text(slider.value))
+			slider.txt:SetText(string.format("%d%%", math.floor(100 * slider.value + 0.5)))
+		end
+	end
+	function ui:On_Accept()
+		-- Do not apply a hidden preset after switching back to manual control.
+		local pending = ui_options.opt_temp
+		if not simple() then
+			pending["video/basic/gfx_mode"] = nil
+			-- Restore before iterating the edits, regardless of Lua table order.
+			if pending["video/basic/gfx_controls"] == "advanced" then
+				exec_console_cmd("gfx_controls advanced")
+			end
+		elseif pending["video/basic/gfx_controls"] == "simple" then
+			-- Preserve any pending manual edits before taking the snapshot.
+			for id,value in pairs(pending) do
+				if id:match("^video/advanced/") or id:match("^modded_exes/visual/graphics/") or id:match("^modded_exes/visual/particles/") then
+					local row = self:GetOption(id)
+					if row.cmd then
+						if type(value) == "boolean" then value = value and "on" or "off" end
+						exec_console_cmd(row.cmd .. " " .. value)
+						pending[id] = nil
+					end
+				end
+			end
+		end
+		return accept(self)
+	end
+end
+
+-- Keep the original desktop tree and the Mac's display controls.
+local function mac_resolutions()
+	-- SDL may report only the desktop mode. Include the current window size
+	-- even when it came from dragging the window or a different display.
+	local choices, seen = {}, {}
+	local function add(size)
+		if size and not seen[size] and size:match("^%d+x%d+$") then
+			seen[size] = true
+			choices[#choices + 1] = {size, (size:gsub("x", " x "))}
+		end
+	end
+	add(get_console_cmd(0, "vid_mode"))
+	for size in game.get_resolutions():gmatch("%d+x%d+") do add(size) end
+	for _,size in ipairs({"1280x720", "1440x900", "1600x900", "1920x1080", "1920x1200", "2560x1440", "2560x1600"}) do
+		add(size)
+	end
+	return choices
+end
+
+local function mac_options(options)
+	install_mac_hooks()
+	local function visit(nodes, parent)
+		for i = #nodes, 1, -1 do
+			local page = nodes[i]
+			local path = parent == "" and page.id or parent .. "/" .. page.id
+			if path == "video/basic" then
+				local stock = page.gr
+				local rows = basic_rows(stock)
+				local result = { find_row(stock, "slide_vid"),
+					{ id = "gfx_controls", type = "radio_h", val = 0, cmd = "gfx_controls", hint = "gfx_controls", vid = true,
+						content = { {"simple","gfx_simple"}, {"advanced","gfx_advanced"} } },
+					{ id = "render_scale", type = "track", val = 2, cmd = "r__render_scale", hint = "gfx_scale", min = 0.35, max = 1, step = 0.05, def = 0.7 },
+					{ id = "gfx_mode", type = "radio_h", val = 0, cmd = "gfx_mode", hint = "gfx_preset", vid = true,
+						content = { {"quality","gfx_mode_quality"}, {"performance","gfx_mode_performance"} }, precondition = {simple} },
+					{ id = "scale_desc", type = "desc", text = "ui_mm_gfx_independent", clr = {255, 158, 177, 182}, precondition = {simple} },
+					find_row(stock, "screen_mode"),
+					{ id = "resolution", type = "list", val = 0, cmd = "vid_mode", hint = "gfx_resolution", content = {mac_resolutions}, no_str = true },
+					find_row(rows, "gfx_fps"),
+					{ id = "upscaler", type = "list", val = 0, cmd = "r__upscaler", hint = "gfx_upscaler", def = "metalfx",
+						content = { {"metalfx", "gfx_metalfx"}, {"bilinear", "gfx_bilinear"} } },
+					{ id = "sharpness", type = "track", val = 2, cmd = "r__upscale_sharpness", hint = "gfx_sharpness", min = 0, max = 1, step = 0.05, def = 0 },
+					find_row(rows, "brightness"), find_row(rows, "text_scale"), find_row(stock, "fov"), find_row(stock, "hud_fov") }
+				for k = 6, #result do result[k].precondition = {advanced} end
+				page.gr = result
+			elseif path == "video/advanced" or path == "modded_exes/visual/graphics" or path == "modded_exes/visual/particles" then
+				if path == "video/advanced" then page.presets = nil end
+				local rows = {}
+				for _, row in ipairs(page.gr) do
+					if not (row.cmd and gfx_is_locked(row.cmd)) and not row.id:match("^ssfx_") then
+						if row.id == "detail_radius" then row.step = 5 end
+						rows[#rows + 1] = row
+					end
+				end
+				while #rows > 0 and rows[#rows].type == "line" do table.remove(rows) end
+				page.gr = rows
+			elseif DROP_ROWS[path] and page.gr then
+				for j = #page.gr, 1, -1 do
+					if DROP_ROWS[path][page.gr[j].id] then table.remove(page.gr, j) end
+				end
+			elseif DROP[path] then
+				table.remove(nodes, i)
+			elseif page.gr and not page.sh then
+				visit(page.gr, path)
+			end
+		end
+	end
+	visit(options, "")
+	return true
+end
+
 function apply(options)
 	if not active() then
 		return false
+	end
+
+	if gfx_is_mac and gfx_is_mac() then
+		return mac_options(options)
 	end
 
 	local function walk(group, path)

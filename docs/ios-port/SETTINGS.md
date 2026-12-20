@@ -1,10 +1,14 @@
-# Graphics settings: console-like
+# Graphics settings on Apple devices
 
-On the iPad and the Mac the game does not ask the player to tune a PC. The device picks **a profile** for its class: texture level,
-shadows, sun and lights, ambient occlusion, grass, distances, render size, anti-aliasing and the post-process set, chosen from
-measurements for the best picture it keeps at a steady frame rate. The profile is applied on every start and **locked**: the options menu does
-not show those settings, and the console, scripts and addons cannot change them. The player keeps what a console offers: a mode
-(Quality or Performance), a frame rate cap, field of view, brightness, motion blur, and the HUD and crosshair.
+On macOS the graphics menu starts in **Advanced** mode (`gfx_controls advanced`). It exposes individual settings
+supported by the Metal renderer. **Simple** mode (`gfx_controls simple`) offers Quality and Performance.
+Switching back to Advanced restores the manual settings. Click Apply to save changes.
+
+Render resolution is independent of both presets. The 35–100% slider shows the resulting pixel dimensions.
+Switching presets preserves render scale, screen mode and window resolution. Unsupported effects remain locked.
+
+iPadOS keeps the device profile and reduced menu described below. Each device class has a Quality and a Performance
+profile, a choice of frame caps, and controls for field of view, brightness, motion blur, HUD and crosshair.
 
 Everything here is Apple only (`XR_PLATFORM_APPLE`). On Windows the options menu, the console and `user.ltx` behave as before
 ([Windows](#windows-is-unchanged)).
@@ -52,7 +56,7 @@ measured class had it.
 | Setting | ipad-8gb | ipad-16gb | ipad-6gb | mac-pro | mac-base | mac-base-8gb | mac-max | mac-ultra |
 |---|---|---|---|---|---|---|---|---|
 | texture level | 1 | 0 | 2 | 1 | 1 | 2 | 0 | 0 |
-| render size | scale 0.6 / 0.42 (without a scale: 1152x864 / 1024x768) | scale 0.67 / 0.47 (without a scale: 1280x960 / 1152x864) | scale 0.375 / 0.33 (without a scale: 1024x768 / 896x672) | scale 1.0 / 0.7 | scale 0.7 / 0.5 | scale 0.7 / 0.5 | scale 1.0 / 0.8 | scale 1.0 / 0.9 |
+| render size | scale 0.6 / 0.42 (without a scale: 1152x864 / 1024x768) | scale 0.67 / 0.47 (without a scale: 1280x960 / 1152x864) | scale 0.375 / 0.33 (without a scale: 1024x768 / 896x672) | manual | manual | manual | manual | manual |
 | sun/shadow quality | low | low | low | medium / low | low | low | high / medium | high / medium |
 | light shadow quality | 0.5 | 0.5 | 0.5 | 1.0 / 0.7 | 0.7 / 0.5 | 0.7 / 0.5 | 1.0 | 1.0 |
 | AO level (HDAO on the iPad, SSDO on the Mac) | low / off | low / off | low / off | medium / low | low / off | low / off | high / medium | high / medium |
@@ -145,9 +149,9 @@ A profile is active when the app finds a device class for it (always, unless `--
 2. **The console.** `CConsole::ExecuteCommand` asks `xr_gfx::Refuse` before it runs a command. This is the one place that
    covers typed commands, `exec_console_cmd` from any script, `get_console():execute`, `cfg_load`, the options menu's Apply, and an
    addon or MCM. A refused line does nothing and is logged once per command:
-   `! graphics: 'r2_sun_quality st_opt_extreme' refused: locked by the mac-pro profile. Further attempts on r2_sun_quality are not logged.`
+   `! graphics: 'r2_sun_quality st_opt_extreme' refused: locked by the ipad-8gb profile. Further attempts on r2_sun_quality are not logged.`
    Reading a locked setting (the command without arguments) still works.
-3. **What is locked.** Every setting a profile gives a value (the profile tables), the 59 other settings the old Advanced
+3. **What is locked on iPadOS.** Every setting a profile gives a value (the profile tables), the 59 other settings the old Advanced
    menu offered (they keep the game's own starting values), and the prefixes `ssfx_` and `r4_hdr10_` (features this port cannot
    run). The list for the active profile: `LockedCommands()`, 103 names on the iPad. Not locked: the player's settings, and every
    variable the game's own scripts set while it runs (night vision, mask effects, depth-of-field for scopes, `hud_*`, ...). A grep of
@@ -401,7 +405,7 @@ Checks and where their output is:
 
 | Check | How | Result |
 |---|---|---|
-| Console and scripts cannot change locked settings | `tools/render_harness/scenes/20_locks.script`: `r2_sun_quality st_opt_extreme` typed, `exec_console_cmd("texture_lod 4")`, `exec_console_cmd("r4_enable_tessellation on")`, `exec_console_cmd("ssfx_ssr (1, 1, 1, 1)")` | each refused, the first refusal of each logged once (`! graphics: '...' refused: locked by the mac-pro profile. Further attempts ... are not logged.`), the second typed attempt silent; the values read back are the profile's; `fov 80` and `gfx_mode performance` accepted; `gfx_fps unlimited` refused |
+| Console and scripts cannot change locked settings | `tools/render_harness/scenes/20_locks.script`: `r2_sun_quality st_opt_extreme` typed, `exec_console_cmd("texture_lod 4")`, `exec_console_cmd("r4_enable_tessellation on")`, `exec_console_cmd("ssfx_ssr (1, 1, 1, 1)")` | each refused, the first refusal of each logged once (`! graphics: '...' refused: locked by the ipad-8gb profile. Further attempts ... are not logged.`), the second typed attempt silent; the values read back are the profile's; `fov 80` and `gfx_mode performance` accepted; `gfx_fps unlimited` refused |
 | The menu shows no locked row, and the PC menu is intact | `scenes/22_options_tree.script` prints the tree | with the profile: `OPTIONS locked rows visible: 0`, 8 rows on Visual / Basic on the Mac (7 on the iPad); with `--graphics-profile none`: the stock tree (Advanced 42 rows, Graphics 8, Particles 4, HDR10 36, Optimizations 12, Debug 8) |
 | Locks survive a restart, stale `user.ltx` is overridden | `tools/render_harness/lock_restart.sh`: run 1 changes settings and saves; `user.ltx` gets stale values for 7 locked settings (`r2_sun_quality st_opt_extreme`, `texture_lod 0`, `r4_enable_tessellation on`, `r3_msaa 4x`, `r2_ssao st_opt_high`, `r3_dynamic_wet_surfaces on`, `r__detail_radius 250`) and `r2_mblur_enabled on`; run 2 prints the values | start log: `user.ltx has 186 locked settings, ignored (the mac-pro profile applies); 7 of them differ from the profile: ...`; read back: `r2_sun_quality st_opt_low`, `texture_lod 1`, `r4_enable_tessellation off`, `r3_msaa st_opt_off`, `r2_ssao st_opt_low`, `r3_dynamic_wet_surfaces off`, `r__detail_radius 75` (the Performance values: the mode saved by run 1); `r2_mblur_enabled on`, `fov 80.`, `gfx_mode performance`, `gfx_fps 30` kept (the player's) |
 | The same on the iPad (Air M3) | `tools/ios/measure_profile.sh`: `scripts/lock_test.txt` (refusals from the console and from `run_string`), then `scripts/restart_check.txt` after a `user.ltx` with stale values | refused and logged once each (`r2_sun_quality`, `texture_lod`, `r4_enable_tessellation`, `ssfx_ssr`, `vid_mode`, `r3_msaa`), `fov 80` and `gfx_fps 30` accepted; at the next start `user.ltx has 192 locked settings, ignored (the ipad-8gb profile applies); 7 of them differ from the profile: ...` and the values read back are the profile's (`r2_sun_quality st_opt_low`, `texture_lod 1`, `r3_msaa st_opt_off`, `r2_ssao st_opt_off`, `r3_dynamic_wet_surfaces off`, `r__detail_radius 30`, Performance mode saved by the run before); `r2_mblur_enabled on`, `fov 80.`, `gfx_mode performance`, `gfx_fps 30` kept |
