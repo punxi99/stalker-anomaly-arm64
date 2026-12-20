@@ -4,6 +4,9 @@ This branch combines the Apple renderer and SwiftUI launcher with RayLink b73 ga
 Use your own clean Anomaly 1.5.3 install. The repository excludes game archives, saves, local settings and compiled apps.
 The native launcher is part of the Apple port. The Windows launcher is a separate project.
 
+A Russian step-by-step guide, from a clean Mac to a running client and back to a clean Mac
+(uninstall included), is in [SETUP-FROM-SCRATCH.md](SETUP-FROM-SCRATCH.md).
+
 ## First build
 
 Use an Apple Silicon Mac, full Xcode with the macOS SDK, CMake 3.28 or newer, Ninja, Git and Python 3.
