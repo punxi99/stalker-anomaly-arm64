@@ -1178,6 +1178,12 @@ void CHW::selectResolution(u32& dwWidth, u32& dwHeight, BOOL bWindowed)
 		return;
 	}
 #endif
+#if defined(XR_PLATFORM_APPLE) && !defined(XR_PLATFORM_IOS)
+	// A borderless window uses desktop pixels. A saved window height can
+	// exclude the menu bar, title bar and Dock. Keep it for windowed mode.
+	if (g_screenmode == 1 && xr_apple_window::GetClientSize(Device.m_hWnd, dwWidth, dwHeight) && dwWidth && dwHeight)
+		return;
+#endif
 	if (g_screenmode == 0)
 	{
 #if defined(XR_PLATFORM_APPLE)
@@ -1412,11 +1418,9 @@ BOOL CHW::support(D3DFORMAT fmt, DWORD type, DWORD usage)
 void CHW::updateWindowProps(HWND m_hWnd)
 {
 #if defined(XR_PLATFORM_APPLE)
-    // the cursor and its grab belong to the input layer
-    u32 res_width = psCurrentVidMode[0], res_height = psCurrentVidMode[1];
-    if (g_screenmode != 0 || res_width == 0 || res_height == 0)
-        xr_apple_window::GetDisplaySize(m_hWnd, res_width, res_height);
-    xr_apple_window::ApplyWindowMode(m_hWnd, g_screenmode, res_width, res_height, m_move_window);
+    // CRenderDevice applies the SDL mode before CreateDevice/Reset.
+    // Reapplying it here can undo the transition after ResizeBuffers.
+    (void)m_hWnd;
 #else
 	//	BOOL	bWindowed				= strstr(Core.Params,"-dedicated") ? TRUE : !psDeviceFlags.is	(rsFullscreen);
     BOOL bWindowed = (g_screenmode != 2);

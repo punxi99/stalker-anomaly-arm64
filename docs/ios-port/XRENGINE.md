@@ -48,11 +48,11 @@ renderer: CreateSwapChainForHwnd(Device.m_hWnd)
                                           the CAMetalLayer with the D3D11 shim under that handle (RegisterWindowLayer)
 ```
 
-Screen modes (`g_screenmode`, console `screenmode`): `windowed` is a resizable Mac window sized to the render resolution
-(1 render pixel per window pixel); `borderless` and `fullscreen` are both a desktop-size fullscreen window (SDL
-borderless fullscreen, no display mode change; the Metal layer scales the render resolution to the display). On iPadOS the
-mode is ignored: always the whole screen. A user resize of the Mac window changes `psCurrentVidMode` and queues
-`Device.Reset()` for the next frame.
+On macOS, `rs_screenmode` selects a resizable window, a borderless window on the current desktop or a fullscreen Space.
+Borderless uses the display bounds in SDL points, including the display origin. The swap chain reads the resulting drawable
+size in pixels so that a saved window height cannot leave a strip below the image on Retina displays.
+The device applies each mode change once before resizing the swap chain. Resize events are accepted only if they match
+the current drawable size. On iPadOS the window always covers the screen.
 
 Units. SDL reports points; the iPad is 2x. Everything Win32-shaped is in **pixels of the drawable**, and "screen"
 coordinates are the window's client coordinates (a window covers its own screen on iPadOS, and the engine only uses

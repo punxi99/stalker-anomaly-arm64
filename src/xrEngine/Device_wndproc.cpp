@@ -139,10 +139,15 @@ void CRenderDevice::on_sdl_event(const SDL_Event& e)
 		// A resizable macOS window: follow the new size with the render resolution.
 		if (window && e.window.windowID == SDL_GetWindowID(window) && b_is_Ready &&
 			xr_window::CurrentMode() == xr_window::Windowed &&
-			(u32(e.window.data1) != dwWidth || u32(e.window.data2) != dwHeight))
+			e.window.data1 > 0 && e.window.data2 > 0)
 		{
-			psCurrentVidMode[0] = u32(e.window.data1);
-			psCurrentVidMode[1] = u32(e.window.data2);
+			// Ignore intermediate sizes queued before a mode switch finished.
+			int w = 0, h = 0;
+			xr_window::GetDrawableSize(w, h);
+			if (w != e.window.data1 || h != e.window.data2 || (u32(w) == dwWidth && u32(h) == dwHeight))
+				break;
+			psCurrentVidMode[0] = u32(w);
+			psCurrentVidMode[1] = u32(h);
 			m_bResizePending = true;
 		}
 		break;

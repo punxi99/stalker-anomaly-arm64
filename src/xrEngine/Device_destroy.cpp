@@ -89,6 +89,15 @@ void CRenderDevice::Reset(bool precache)
 	ShowCursor(TRUE);
 	u32 tm_start = TimerAsync();
 
+#if defined(XR_PLATFORM_APPLE) && !defined(XR_PLATFORM_IOS)
+	// Size the window once, before the swap chain reads the client size.
+	const auto mode = xr_window::Mode(g_screenmode);
+	int pw = 0, ph = 0;
+	xr_window::GetDrawableSize(pw, ph);
+	if (mode != xr_window::CurrentMode() ||
+	    (mode == xr_window::Windowed && (u32(pw) != psCurrentVidMode[0] || u32(ph) != psCurrentVidMode[1])))
+		xr_window::SetMode(mode, psCurrentVidMode[0], psCurrentVidMode[1], xr_window::CurrentDisplay());
+#endif
 	m_pRender->Reset(m_hWnd, dwWidth, dwHeight, fWidth_2, fHeight_2);
 
 	if (g_pGamePersistent)
@@ -110,20 +119,17 @@ void CRenderDevice::Reset(bool precache)
 		seqResolutionChanged.Process(rp_ScreenResolutionChanged);
 	}
 
+#ifndef XR_PLATFORM_APPLE
 	if (g_screenmode == 1)
 	{
-#ifdef XR_PLATFORM_APPLE
-		xr_window::SetMode(xr_window::Borderless, psCurrentVidMode[0], psCurrentVidMode[1],
-		                   xr_display_from_monitor(GetStartupMonitor()));
-#else
 		u32 w, h;
 		int monX, monY;
 		GetMonitorResolution(w, h);
 		GetMonitorPosition(monX, monY);
 		SetWindowLongPtr(Device.m_hWnd, GWL_STYLE, WS_VISIBLE | WS_POPUP);
 		SetWindowPos(Device.m_hWnd, HWND_TOP, monX, monY, w, h, SWP_FRAMECHANGED);
-#endif
 	}
+#endif
 
 #ifndef DEDICATED_SERVER
 	ShowCursor(FALSE);

@@ -224,6 +224,11 @@ bool Create(const char* title, int width, int height)
 	// Keep the engine's cursor handling in charge: a touch is a pointer, not a gesture to hide the cursor.
 	SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1");
 
+	// ResizeBuffers owns the Metal texture size. An SDL resize during a mode
+	// switch must not replace it behind the renderer's back.
+#if defined(SDL_HINT_VIDEO_METAL_AUTO_RESIZE_DRAWABLE) && !defined(XR_PLATFORM_IOS)
+	SDL_SetHint(SDL_HINT_VIDEO_METAL_AUTO_RESIZE_DRAWABLE, "0");
+#endif
 	SDL_WindowFlags flags = SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 	if (kFixedFullScreen)
 		flags |= SDL_WINDOW_FULLSCREEN;
@@ -285,11 +290,20 @@ void SetMode(Mode mode, unsigned render_width, unsigned render_height, unsigned 
 
 	const SDL_DisplayID display = resolve_display(display_id);
 	SDL_Rect bounds = {};
-	SDL_GetDisplayBounds(display, &bounds);
+	if (!SDL_GetDisplayBounds(display, &bounds))
+	{
+		Msg("! xr_window: cannot read display bounds: %s", SDL_GetError());
+		return;
+	}
 
-	if (mode == Windowed)
+	// Finish the macOS Space transition before changing the window style.
+	if (mode != Fullscreen && (SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN))
 	{
 		SDL_SetWindowFullscreen(w, false);
+		SDL_SyncWindow(w);
+	}
+	if (mode == Windowed)
+	{
 		SDL_SetWindowBordered(w, true);
 		SDL_SetWindowResizable(w, true);
 		const float d = display_density(display);
@@ -302,10 +316,23 @@ void SetMode(Mode mode, unsigned render_width, unsigned render_height, unsigned 
 		SDL_SetWindowSize(w, pts_w, pts_h);
 		SDL_SetWindowPosition(w, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
 	}
+	else if (mode == Borderless)
+	{
+		// Use the display's bounds in points on the current desktop, including
+		// its origin. A fullscreen Space is reserved for the fullscreen option.
+		if (SDL_GetWindowFlags(w) & SDL_WINDOW_MAXIMIZED)
+		{
+			SDL_RestoreWindow(w);
+			SDL_SyncWindow(w);
+		}
+		SDL_SetWindowResizable(w, false);
+		SDL_SetWindowBordered(w, false);
+		SDL_SetWindowSize(w, bounds.w, bounds.h);
+		SDL_SetWindowPosition(w, bounds.x, bounds.y);
+	}
 	else
 	{
-		// Exclusive fullscreen would switch the display mode; on macOS a borderless desktop-size fullscreen window
-		// is the same thing to the player and keeps the Metal layer's scaling, so both modes use it.
+		SDL_SetWindowResizable(w, true);
 		SDL_SetWindowPosition(w, bounds.x, bounds.y);
 		SDL_SetWindowFullscreenMode(w, nullptr);
 		SDL_SetWindowFullscreen(w, true);
@@ -315,6 +342,9 @@ void SetMode(Mode mode, unsigned render_width, unsigned render_height, unsigned 
 	if (!g_background)
 		SDL_RaiseWindow(w);
 	SDL_SyncWindow(w);
+	int pw = 0, ph = 0;
+	SDL_GetWindowSizeInPixels(w, &pw, &ph);
+	Msg("* xr_window: mode %d, client %dx%d px, display %dx%d pt", int(mode), pw, ph, bounds.w, bounds.h);
 }
 
 Mode CurrentMode() { return g_state.mode; }
