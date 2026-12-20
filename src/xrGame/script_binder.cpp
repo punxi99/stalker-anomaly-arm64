@@ -17,8 +17,89 @@
 #include "level.h"
 #include "script_perf.h"
 
+#include "coop/coop_remote.h" // coop: a remote player's puppet runs no Lua logic
+#include "coop/coop_router.h" // coop: the binder router
+#include <atomic> // coop: the count of the binder calls a client dropped
+#include <exception> // coop: the dropped call's active exception
+#include "xrCoop/coop_guarded_call.h" // coop: what left the call, as text (b73: an SEH filter)
 // comment next string when commiting
 //#define DBG_DISABLE_SCRIPTS
+
+namespace
+{
+// coop: one call of a Lua method of the binder, unless the binder router says a client does not make it
+// (coop_router.h, [binder_host]).
+//   Done     - the method ran
+//   Skipped  - HostOnly: a client does not call it (the C++ default stands)
+//   Dropped  - the call threw: the caller clear()s the binder, as the stock engine does. In the Release build (no C++
+//              exceptions) this catches structured exceptions only, not Lua errors: those are fatal, and a binder that
+//              must survive them is wrapped in pcall by scripts\coop_client_binders.script.
+enum class Call
+{
+	Done,
+	Skipped,
+	Dropped
+};
+
+// coop: Log dropped binder calls before stack unwinding so the Lua and C++ traces identify the exception.
+// The caller still clears the binder, which stops actor_on_update when the actor's binder fails.
+// b73 catches structured exceptions here (SEH); macOS clang has none (coop_guarded_call.h), so this is an
+// ordinary catch (...) of the call.
+//
+// GUARANTEE REDUCTION vs b73 (review FIX-B, documented on purpose — not "fixed" architecturally): b73's SEH
+// filter caught native faults too (an access violation, a null dereference) and turned them into Call::Dropped:
+// the binder was cleared and the game kept running. catch (...) here does not catch them — a native fault
+// inside a binder's Lua call goes to the system's crash handler and terminates the process instead of dropping
+// the binder. Restoring the b73 guarantee would need Mach exception handling (or signals + sigsetjmp/siglongjmp)
+// around every routed call; that is a deliberate deferral, and the crash handler's log remains the diagnostic.
+// The Lua side is unchanged: a Lua error is fatal on both platforms, and a binder that must survive them is
+// wrapped in pcall by scripts\coop_client_binders.script.
+void dropped_call(const char* binding, coop::router::BinderMethod method, const std::exception_ptr& e)
+{
+	static thread_local bool s_inside = false;
+	if (s_inside)
+		return;
+	struct Inside
+	{
+		Inside() { s_inside = true; }
+		~Inside() { s_inside = false; }
+	} inside;
+	static std::atomic<u32> s_seen{0};
+	const u32 n = s_seen.fetch_add(1);
+	if (n >= 16)
+		return;
+	const size_t m = size_t(method);
+	LPCSTR name = m < coop::routes::kBinderMethodCount ? coop::routes::kBinderMethodNames[m].data() : "?";
+	char why[512];
+	coop::guard::describe(e, why, sizeof(why));
+	Msg("! [binder] an exception (%s) inside the Lua method %s of the binder [%s]: the engine drops this binder, its Lua methods are not called any more",
+	    why, name, binding && *binding ? binding : "?");
+	// print_stack() writes nothing in a release build: the lines of the Lua stack go to the log as lua_error_not_crash's do
+	for (auto const& line : get_lua_stack(ai().script_engine().lua()))
+		Msg("!   %s", line.c_str());
+	if (n < 3)
+	{
+		LogStackTrace("! [binder] C++ stack of that exception:");
+	}
+}
+
+template <typename F>
+Call call_routed(const char* binding, coop::router::BinderMethod method, F&& call)
+{
+	if (coop::router::binder_action(binding, method) == coop::routes::BinderAction::HostOnly)
+		return Call::Skipped;
+	try
+	{
+		call();
+		return Call::Done;
+	}
+	catch (...)
+	{
+		dropped_call(binding, method, std::current_exception());
+		return Call::Dropped;
+	}
+}
+} // namespace
 
 CScriptBinder::CScriptBinder()
 {
@@ -33,6 +114,7 @@ CScriptBinder::~CScriptBinder()
 void CScriptBinder::init()
 {
 	m_object = 0;
+	m_script_binding = shared_str(); // coop: the key of the binder router
 }
 
 void CScriptBinder::clear()
@@ -58,14 +140,10 @@ void CScriptBinder::reinit()
 #endif // DEBUG_MEMORY_MANAGER
 	if (m_object)
 	{
-		try
-		{
-			m_object->reinit();
-		}
-		catch (...)
-		{
+		// coop: the call goes through the binder router
+		if (call_routed(m_script_binding.c_str(), coop::router::BinderMethod::Reinit,
+				[&] { m_object->reinit(); }) == Call::Dropped)
 			clear();
-		}
 	}
 #ifdef DEBUG_MEMORY_MANAGER
 	if (g_bMEMO) {
@@ -103,6 +181,8 @@ void CScriptBinder::reload(LPCSTR section)
 
 	CGameObject* game_object = smart_cast<CGameObject*>(this);
 
+	m_script_binding = pSettings->r_string(section, "script_binding"); // coop: the key of the binder router
+
 	try
 	{
 		lua_function(game_object ? game_object->lua_game_object() : 0);
@@ -115,14 +195,10 @@ void CScriptBinder::reload(LPCSTR section)
 
 	if (m_object)
 	{
-		try
-		{
-			m_object->reload(section);
-		}
-		catch (...)
-		{
+		// coop: the call goes through the binder router
+		if (call_routed(m_script_binding.c_str(), coop::router::BinderMethod::Reload,
+				[&] { m_object->reload(section); }) == Call::Dropped)
 			clear();
-		}
 	}
 #endif
 #ifdef DEBUG_MEMORY_MANAGER
@@ -146,13 +222,19 @@ BOOL CScriptBinder::net_Spawn(CSE_Abstract* DC)
 	CSE_ALifeObject* object = smart_cast<CSE_ALifeObject*>(abstract);
 	if (object && m_object)
 	{
-		try
+		// coop: the call goes through the binder router; a skipped net_spawn answers what the binder
+		// object does without one: true
+		BOOL result = TRUE;
+		switch (call_routed(m_script_binding.c_str(), coop::router::BinderMethod::NetSpawn,
+			[&] { result = (BOOL)m_object->net_Spawn(object); }))
 		{
-			return ((BOOL)m_object->net_Spawn(object));
-		}
-		catch (...)
-		{
+		case Call::Done:
+			return result;
+		case Call::Dropped:
 			clear();
+			break;
+		case Call::Skipped:
+			return (TRUE);
 		}
 	}
 
@@ -175,14 +257,10 @@ void CScriptBinder::net_Destroy()
 #ifdef _DEBUG
 		Msg						("* Core object %s is UNbinded from the script object",smart_cast<CGameObject*>(this) ? *smart_cast<CGameObject*>(this)->cName() : "");
 #endif // _DEBUG
-		try
-		{
-			m_object->net_Destroy();
-		}
-		catch (...)
-		{
+		// coop: the call goes through the binder router
+		if (call_routed(m_script_binding.c_str(), coop::router::BinderMethod::NetDestroy,
+				[&] { m_object->net_Destroy(); }) == Call::Dropped)
 			clear();
-		}
 	}
 	xr_delete(m_object);
 }
@@ -208,14 +286,12 @@ void CScriptBinder::shedule_Update(u32 time_delta)
 	script_perf::Context perf_section(script_perf::Binder);
 	if (m_object)
 	{
-		try
-		{
-			m_object->shedule_Update(time_delta);
-		}
-		catch (...)
-		{
+		if (coop::remote::suspend_binder(this)) // coop: no Lua logic for puppets
+			return;
+		// coop: host-only bindings do not update on a client
+		if (call_routed(m_script_binding.c_str(), coop::router::BinderMethod::Update,
+				[&] { m_object->shedule_Update(time_delta); }) == Call::Dropped)
 			clear();
-		}
 	}
 }
 
@@ -224,14 +300,10 @@ void CScriptBinder::save(NET_Packet& output_packet)
 	script_perf::Context perf_section(script_perf::Binder);
 	if (m_object)
 	{
-		try
-		{
-			m_object->save(&output_packet);
-		}
-		catch (...)
-		{
+		// coop: the call goes through the binder router
+		if (call_routed(m_script_binding.c_str(), coop::router::BinderMethod::Save,
+				[&] { m_object->save(&output_packet); }) == Call::Dropped)
 			clear();
-		}
 	}
 }
 
@@ -240,14 +312,10 @@ void CScriptBinder::load(IReader& input_packet)
 	script_perf::Context perf_section(script_perf::Binder);
 	if (m_object)
 	{
-		try
-		{
-			m_object->load(&input_packet);
-		}
-		catch (...)
-		{
+		// coop: the call goes through the binder router
+		if (call_routed(m_script_binding.c_str(), coop::router::BinderMethod::Load,
+				[&] { m_object->load(&input_packet); }) == Call::Dropped)
 			clear();
-		}
 	}
 }
 
@@ -256,13 +324,18 @@ BOOL CScriptBinder::net_SaveRelevant()
 	script_perf::Context perf_section(script_perf::Binder);
 	if (m_object)
 	{
-		try
+		// coop: the call goes through the binder router; a skipped one answers false
+		BOOL result = FALSE;
+		switch (call_routed(m_script_binding.c_str(), coop::router::BinderMethod::NetSaveRelevant,
+			[&] { result = (BOOL)m_object->net_SaveRelevant(); }))
 		{
-			return (m_object->net_SaveRelevant());
-		}
-		catch (...)
-		{
+		case Call::Done:
+			return (result);
+		case Call::Dropped:
 			clear();
+			break;
+		case Call::Skipped:
+			break;
 		}
 	}
 	return (FALSE);

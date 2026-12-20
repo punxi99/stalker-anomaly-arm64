@@ -1579,6 +1579,7 @@
     <ClInclude Include="script_property_evaluator_wrapper_inline.h" />
     <ClInclude Include="script_render_device.h" />
     <ClInclude Include="script_sound.h" />
+    <ClInclude Include="script_sound_deferred.h" />
     <ClInclude Include="script_sound_action.h" />
     <ClInclude Include="script_sound_action_inline.h" />
     <ClInclude Include="script_sound_info.h" />
@@ -3140,6 +3141,10 @@
       <PrecompiledHeaderFile>pch_script.h</PrecompiledHeaderFile>
       <PrecompiledHeaderOutputFile>$(IntDir)$(ProjectName)_script.pch</PrecompiledHeaderOutputFile>
     </ClCompile>
+    <ClCompile Include="map_manager_script.cpp">
+      <PrecompiledHeaderFile>pch_script.h</PrecompiledHeaderFile>
+      <PrecompiledHeaderOutputFile>$(IntDir)$(ProjectName)_script.pch</PrecompiledHeaderOutputFile>
+    </ClCompile>
     <ClCompile Include="map_spot.cpp" />
     <ClCompile Include="material_manager.cpp" />
     <ClCompile Include="medkit.cpp" />
@@ -3559,6 +3564,7 @@
       <PrecompiledHeaderOutputFile>$(IntDir)$(ProjectName)_script.pch</PrecompiledHeaderOutputFile>
     </ClCompile>
     <ClCompile Include="script_sound.cpp" />
+    <ClCompile Include="script_sound_deferred.cpp" />
     <ClCompile Include="script_sound_action.cpp" />
     <ClCompile Include="script_sound_action_script.cpp">
       <PrecompiledHeaderFile>pch_script.h</PrecompiledHeaderFile>

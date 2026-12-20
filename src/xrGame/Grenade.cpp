@@ -18,6 +18,7 @@
 #include "../xrphysics/ExtendedGeom.h"
 #include "../xrphysics/CalculateTriangle.h"
 #include "../xrphysics/tri-colliderknoopc/dctriangle.h"
+#include "coop/coop_objects.h"
 #endif
 
 #define GRENADE_REMOVE_TIME		30000
@@ -184,6 +185,9 @@ void CGrenade::Throw()
 {
 	if (m_thrown)
 		return;
+
+	if (coop::objects::client_throw(this)) // coop: the host spawns, throws and detonates the grenade
+	{ m_thrown = true; return; }
 
 	if (!m_fake_missile)
 		return;

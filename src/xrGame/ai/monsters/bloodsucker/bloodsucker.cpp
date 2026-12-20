@@ -12,6 +12,7 @@
 #include "../monster_velocity_space.h"
 #include "../../../gamepersistent.h"
 #include "../../../game_object_space.h"
+#include "../../../coop/coop_remote.h"
 
 #include "../control_animation_base.h"
 #include "../control_movement_base.h"
@@ -24,6 +25,7 @@
 
 #include "../../../PHDestroyable.h"
 #include "../../../CharacterPhysicsSupport.h"
+#include "../../../HudManager.h" // coop: the vampire's grip hides the HUD
 
 #ifdef DEBUG
 #	include <dinput.h>
@@ -618,6 +620,7 @@ void CAI_Bloodsucker::UpdateCL()
 {
 	update_invisibility();
 	inherited::UpdateCL();
+	coop_vampire_update(); // coop: the watchdog of a host grip on our actor
 	CControlledActor::frame_update();
 	character_physics_support()->movement()->CollisionEnable(!is_collision_off());
 
@@ -648,6 +651,15 @@ void CAI_Bloodsucker::shedule_Update(u32 dt)
 void CAI_Bloodsucker::Die(CObject* who)
 {
 	inherited::Die(who);
+	// coop: renderable_Render draws nothing while m_visibility_state is no_visibility, and only
+	// update_invisibility sets it back, through the 1 s gate of set_visibility_state and only while the body updates: a
+	// client's puppet that died invisible could stay an invisible body. Only a creature the host drives here is made
+	// visible at once; single player and the host keep the stock timing (update_invisibility, !g_Alive()).
+	if (coop::remote::is_remote_creature(this))
+	{
+		force_visibility_state(unset); // coop: the look the host sent ends with the monster
+		m_visibility_state = full_visibility;
+	}
 	stop_invisible_predator();
 }
 
@@ -816,6 +828,72 @@ void CAI_Bloodsucker::predator_freeze()
 void CAI_Bloodsucker::predator_unfreeze()
 {
 	control().animation().unfreeze();
+}
+
+void CAI_Bloodsucker::coop_vampire(u8 phase)
+{
+	if (phase != 0)
+	{
+		coop_vampire_release();
+		return;
+	}
+	CActor* actor = Actor();
+	if (!actor || !actor->g_Alive() || m_coop_vampire.on() || actor->input_external_handler_installed())
+		return; // another monster holds our actor
+	m_coop_vampire.start(Device.dwTimeGlobal, coop::monster_fx::kGripMaxMs); // coop: a letting go that never comes frees the actor by itself
+	m_coop_vampire_effector = false;
+	CControlledActor::install();
+	HUD().SetRenderable(false);
+	actor->SetWeaponHideState(INV_STATE_BLOCK_ALL, true);
+	actor->set_inventory_disabled(true);
+}
+
+void CAI_Bloodsucker::coop_vampire_release()
+{
+	if (!m_coop_vampire.on())
+		return;
+	m_coop_vampire.stop();
+	if (CActor* actor = Actor())
+	{
+		actor->set_inventory_disabled(false);
+		actor->SetWeaponHideState(INV_STATE_BLOCK_ALL, false);
+	}
+	if (CControlledActor::is_controlling())
+		CControlledActor::release();
+	HUD().SetRenderable(true);
+}
+
+void CAI_Bloodsucker::coop_vampire_update()
+{
+	if (!m_coop_vampire.on())
+		return;
+	if (!g_Alive() || m_coop_vampire.expired(Device.dwTimeGlobal))
+	{
+		coop_vampire_release();
+		return;
+	}
+	// look at its head, as the host's state does for the actor (look_head)
+	if (IKinematics* k = smart_cast<IKinematics*>(Visual()))
+	{
+		const u16 head = k->LL_BoneID("bip01_head");
+		if (head != BI_NONE)
+		{
+			Fmatrix global_transform;
+			global_transform.mul_43(XFORM(), k->LL_GetTransform(head));
+			CControlledActor::look_point(global_transform.c);
+		}
+	}
+	if (!m_coop_vampire_effector && !CControlledActor::is_turning())
+	{
+		ActivateVampireEffector();
+		m_coop_vampire_effector = true;
+	}
+}
+
+void CAI_Bloodsucker::net_Destroy()
+{
+	coop_vampire_release(); // coop: a puppet that leaves mid-grip lets our actor go
+	inherited::net_Destroy();
 }
 
 void CAI_Bloodsucker::move_actor_cam(float angle)

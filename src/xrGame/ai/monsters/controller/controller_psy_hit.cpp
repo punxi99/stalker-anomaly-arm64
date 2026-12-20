@@ -13,6 +13,16 @@
 #include "../../../level_debug.h"
 #include "../../../ActorCondition.h"
 #include "../../../HudManager.h"
+#include "../../../coop/coop_remote.h"
+#include "../../../coop/coop_ai.h" // coop: is_remote_player
+#include "../../../coop/coop_monster_fx.h" // coop: the tube on a remote player's machine
+
+namespace
+{
+// coop: on a client, the controller whose tube holds our actor now (one at a time, as the stock camera effector check
+// makes it on the host)
+CControllerPsyHit* g_coop_tube = nullptr;
+} // namespace
 
 void CControllerPsyHit::load(LPCSTR section)
 {
@@ -50,22 +60,28 @@ bool CControllerPsyHit::tube_ready() const
 
 bool CControllerPsyHit::check_start_conditions()
 {
+	if (coop::remote::is_remote_creature(m_object)) // coop: the host decides
+		return false;
 	if (is_active())
 		return false;
 
 	if (m_man->is_captured_pure())
 		return false;
 
-	if (Actor()->Cameras().GetCamEffector(eCEControllerPsyHit))
+	const CEntityAlive* who = pick_target(); // coop: a remote player's character too
+	if (!who)
 		return false;
 
-	if (!see_enemy())
+	if (who == Actor() ? !!Actor()->Cameras().GetCamEffector(eCEControllerPsyHit) : coop::monster_fx::host_held(who->ID()))
+		return false;
+
+	if (!m_object->EnemyMan.see_enemy_now(who))
 		return false;
 
 	if (!tube_ready())
 		return false;
 
-	if (m_object->Position().distance_to(Actor()->Position()) < m_min_tube_dist)
+	if (m_object->Position().distance_to(who->Position()) < m_min_tube_dist)
 		return false;
 
 	return true;
@@ -79,12 +95,14 @@ void CControllerPsyHit::activate()
 	m_man->path_stop(this);
 	m_man->move_stop(this);
 
-	//////////////////////////////////////////////////////////////////////////
-	// set direction
-	SControlDirectionData* ctrl_dir = (SControlDirectionData*)m_man->data(this, ControlCom::eControlDir);
-	VERIFY(ctrl_dir);
-	ctrl_dir->heading.target_speed = 3.f;
-	ctrl_dir->heading.target_angle = m_man->direction().angle_to_target(Actor()->Position());
+	const CEntityAlive* who = pick_target();
+	m_coop_target = who && who != Actor() ? who->ID() : u16(-1); // coop: a tube on a remote player plays on his machine
+	turn_to(who);
+	if (remote_target())
+	{
+		coop::monster_fx::host_hold(m_coop_target, m_object->ID());
+		coop::monster_fx::host_send(who, m_object, coop::monster_fx::kControllerTube, coopPrepare, 0.f);
+	}
 
 	//////////////////////////////////////////////////////////////////////////
 	m_current_index = 0;
@@ -111,6 +129,13 @@ void CControllerPsyHit::deactivate()
 	}
 
 	set_sound_state(eNone);
+
+	if (remote_target()) // coop: the player's machine lets its actor go
+	{
+		coop::monster_fx::host_send(target(), m_object, coop::monster_fx::kControllerTube, coopCancel, 0.f);
+		coop::monster_fx::host_unhold(m_coop_target, m_object->ID());
+		m_coop_target = u16(-1);
+	}
 }
 
 void CControllerPsyHit::on_event(ControlCom::EEventType type, ControlCom::IEventData* data)
@@ -177,25 +202,29 @@ namespace detail
 
 extern CActor* g_actor;
 
-bool CControllerPsyHit::see_enemy()
+const CEntityAlive* CControllerPsyHit::pick_target() const
 {
-	return m_object->EnemyMan.see_enemy_now(Actor());
-	// 	using namespace detail;
-	// 	Fvector const self_head = get_head_position(m_object);
-	// 	Fvector actor_center;
-	// 	Actor()->Center(actor_center);
-	// 	Fvector self_center;
-	// 	m_object->Center(self_center);
-	// 
-	// 	if ( check_actor_visibility(self_head, get_head_position(Actor()), m_object) &&
-	// 		 check_actor_visibility(self_head, actor_center, m_object) &&
-	// 		 check_actor_visibility(self_center, get_head_position(Actor()), m_object) &&
-	// 		 check_actor_visibility(self_center, actor_center, m_object) )
-	// 	{
-	// 		return true;
-	// 	}
-	// 
-	// 	return false;
+	const CEntityAlive* enemy = m_object->EnemyMan.get_enemy();
+	if (enemy && coop::npc_ai::is_remote_player(enemy) && m_object->EnemyMan.see_enemy_now(enemy))
+		return enemy;
+	return Actor();
+}
+
+const CEntityAlive* CControllerPsyHit::target() const
+{
+	if (!remote_target())
+		return Actor();
+	return smart_cast<const CEntityAlive*>(Level().Objects.net_Find(m_coop_target));
+}
+
+void CControllerPsyHit::turn_to(const CEntityAlive* who)
+{
+	if (!who)
+		return;
+	SControlDirectionData* ctrl_dir = (SControlDirectionData*)m_man->data(this, ControlCom::eControlDir);
+	VERIFY(ctrl_dir);
+	ctrl_dir->heading.target_speed = 3.f;
+	ctrl_dir->heading.target_angle = m_man->direction().angle_to_target(who->Position());
 }
 
 bool CControllerPsyHit::check_conditions_final()
@@ -209,16 +238,20 @@ bool CControllerPsyHit::check_conditions_final()
 	// 	if (m_object->EnemyMan.get_enemy() != Actor())	
 	// 		return false;
 
-	if (!m_object->EnemyMan.is_enemy(Actor()))
+	const CEntityAlive* who = target(); // coop: the actor or a remote player's character
+	if (!who)
 		return false;
 
-	if (!Actor()->g_Alive())
+	if (!m_object->EnemyMan.is_enemy(who))
 		return false;
 
-	if (m_object->Position().distance_to_xz(Actor()->Position()) < m_min_tube_dist - 2)
+	if (!who->g_Alive())
 		return false;
 
-	return see_enemy();
+	if (m_object->Position().distance_to_xz(who->Position()) < m_min_tube_dist - 2)
+		return false;
+
+	return m_object->EnemyMan.see_enemy_now(who);
 }
 
 void CControllerPsyHit::death_glide_start()
@@ -229,6 +262,19 @@ void CControllerPsyHit::death_glide_start()
 		return;
 	}
 
+	const float motion_time = m_man->animation().motion_time(m_stage[1], m_object->Visual());
+	smart_cast<CController *>(m_object)->draw_fire_particles();
+	if (remote_target())
+		// coop: the player's machine plays the pull on its actor
+		coop::monster_fx::host_send(target(), m_object, coop::monster_fx::kControllerTube, coopStart, motion_time);
+	else
+		glide_actor(motion_time);
+
+	turn_to(target());
+}
+
+void CControllerPsyHit::glide_actor(float motion_time)
+{
 	HUD().SetRenderable(false);
 
 	if (CController* controller = smart_cast<CController*>(m_object))
@@ -278,11 +324,7 @@ void CControllerPsyHit::death_glide_start()
 	float const dest_fov = 10.f;
 
 	Actor()->Cameras().AddCamEffector(xr_new<CControllerPsyHitCamEffector>(eCEControllerPsyHit, src_pos, target_pos,
-	                                                                       m_man->animation().motion_time(
-		                                                                       m_stage[1], m_object->Visual()),
-	                                                                       base_fov, dest_fov));
-
-	smart_cast<CController *>(m_object)->draw_fire_particles();
+	                                                                       motion_time, base_fov, dest_fov));
 
 	dir.sub(src_pos, target_pos);
 	dir.normalize();
@@ -300,15 +342,6 @@ void CControllerPsyHit::death_glide_start()
 	Actor()->u_EventSend(P);
 
 	m_blocked = true;
-
-	//////////////////////////////////////////////////////////////////////////
-	// set direction
-	SControlDirectionData* ctrl_dir = (SControlDirectionData*)m_man->data(this, ControlCom::eControlDir);
-	VERIFY(ctrl_dir);
-	ctrl_dir->heading.target_speed = 3.f;
-	ctrl_dir->heading.target_angle = m_man->direction().angle_to_target(Actor()->Position());
-
-	//////////////////////////////////////////////////////////////////////////
 }
 
 void CControllerPsyHit::death_glide_end()
@@ -316,10 +349,25 @@ void CControllerPsyHit::death_glide_end()
 	CController* monster = smart_cast<CController *>(m_object);
 	monster->draw_fire_particles();
 
+	if (remote_target())
+	{
+		// coop: the character takes the psy hit here, its player gets it as PlayerHit; his machine
+		// plays the end of the tube on its actor
+		if (const CEntityAlive* who = target())
+		{
+			if (!coop::npc_ai::player_down(who)) // something else put him down on the way: nothing more lands
+				m_object->Hit_Psy(const_cast<CEntityAlive*>(who), monster->m_tube_damage);
+			coop::monster_fx::host_send(who, m_object, coop::monster_fx::kControllerTube, coopEnd, 0.f);
+		}
+		m_time_last_tube = Device.dwTimeGlobal;
+		return;
+	}
+
 	monster->m_sound_tube_hit_left.play_at_pos(Actor(), Fvector().set(-1.f, 0.f, 1.f), sm_2D);
 	monster->m_sound_tube_hit_right.play_at_pos(Actor(), Fvector().set(1.f, 0.f, 1.f), sm_2D);
 
-	m_object->Hit_Psy(Actor(), monster->m_tube_damage);
+	if (!coop::npc_ai::player_down(Actor())) // coop: a player who is down takes no more
+		m_object->Hit_Psy(Actor(), monster->m_tube_damage);
 
 	m_time_last_tube = Device.dwTimeGlobal;
 	stop();
@@ -339,6 +387,11 @@ void CControllerPsyHit::update_frame()
 void CControllerPsyHit::set_sound_state(ESoundState state)
 {
 	CController* monster = smart_cast<CController *>(m_object);
+	if (remote_target() && state != eNone) // coop: the player's machine plays them
+	{
+		m_sound_state = state;
+		return;
+	}
 	if (state == ePrepare)
 	{
 		monster->m_sound_tube_prepare.play_at_pos(Actor(), Fvector().set(0.f, 0.f, 0.f), sm_2D);
@@ -374,10 +427,14 @@ void CControllerPsyHit::hit()
 
 	set_sound_state(eHit);
 	//m_object->Hit_Psy		(Actor(), monster->m_tube_damage);
+	if (remote_target()) // coop: the player's machine plays the hit
+		coop::monster_fx::host_send(target(), m_object, coop::monster_fx::kControllerTube, coopHit, 0.f);
 }
 
 void CControllerPsyHit::stop()
 {
+	if (remote_target())
+		return; // coop: the host's actor was never pulled
 	HUD().SetRenderable(true);
 
 	if (CController* controller = smart_cast<CController*>(m_object))
@@ -393,9 +450,91 @@ void CControllerPsyHit::stop()
 void CControllerPsyHit::on_death()
 {
 	if (!is_active())
+	{
+		coop_abort(); // coop: a client's puppet died mid-tube
 		return;
+	}
 
 	stop();
 
 	m_man->deactivate(this);
+}
+
+// coop: client side
+
+void CControllerPsyHit::coop_play(u8 phase, float value)
+{
+	CController* monster = smart_cast<CController*>(m_object);
+	if (!monster || !Actor())
+		return;
+	if ((phase == coopPrepare || phase == coopStart) && !Actor()->g_Alive())
+		return;
+	if (g_coop_tube && g_coop_tube != this)
+		return; // another controller's tube holds our actor
+	if (phase != coopPrepare && phase != coopStart && !m_coop_hold.on())
+		return; // a tube we did not start (another one held us then)
+	switch (phase)
+	{
+	case coopPrepare:
+		if (Actor()->Cameras().GetCamEffector(eCEControllerPsyHit))
+			return;
+		g_coop_tube = this;
+		m_coop_hold.start(Device.dwTimeGlobal, coop::monster_fx::kTubePrepareMs);
+		set_sound_state(ePrepare);
+		break;
+	case coopStart:
+		if (!m_coop_hold.on() && Actor()->Cameras().GetCamEffector(eCEControllerPsyHit))
+			return;
+		g_coop_tube = this;
+		m_coop_hold.start(Device.dwTimeGlobal, u32(iFloor(_max(value, 0.f) * 1000.f)) + coop::monster_fx::kTubeSlackMs);
+		monster->draw_fire_particles_to(Actor());
+		glide_actor(value);
+		break;
+	case coopHit:
+		set_sound_state(eHit);
+		break;
+	case coopEnd:
+		monster->draw_fire_particles_to(Actor());
+		monster->m_sound_tube_hit_left.play_at_pos(Actor(), Fvector().set(-1.f, 0.f, 1.f), sm_2D);
+		monster->m_sound_tube_hit_right.play_at_pos(Actor(), Fvector().set(1.f, 0.f, 1.f), sm_2D);
+		stop(); // the damage comes from the host as PlayerHit
+		m_coop_hold.extend(Device.dwTimeGlobal, coop::monster_fx::kTubeSlackMs); // the cancel follows with the last animation
+		break;
+	default:
+		coop_abort();
+		break;
+	}
+}
+
+void CControllerPsyHit::coop_abort()
+{
+	if (remote_target()) // host: the controller leaves mid-tube; the player's machine lets its actor go
+	{
+		coop::monster_fx::host_send(target(), m_object, coop::monster_fx::kControllerTube, coopCancel, 0.f);
+		coop::monster_fx::host_unhold(m_coop_target, m_object->ID());
+		m_coop_target = u16(-1);
+	}
+	if (!m_coop_hold.on())
+		return;
+	m_coop_hold.stop();
+	if (g_coop_tube == this)
+		g_coop_tube = nullptr;
+	if (m_blocked && Actor())
+	{
+		NET_Packet P;
+		Actor()->u_EventGen(P, GEG_PLAYER_WEAPON_HIDE_STATE, Actor()->ID());
+		P.w_u16(INV_STATE_BLOCK_ALL);
+		P.w_u8(u8(false));
+		Actor()->u_EventSend(P);
+	}
+	m_blocked = false;
+	set_sound_state(eNone);
+	if (Actor())
+		stop();
+}
+
+void CControllerPsyHit::coop_update()
+{
+	if (m_coop_hold.expired(Device.dwTimeGlobal))
+		coop_abort();
 }

@@ -15,6 +15,10 @@
 #include "alife_graph_registry.h"
 #include "alife_group_registry.h"
 #include "alife_registry_container.h"
+#include "coop/coop_join.h"
+#include "coop/coop_manager.h"
+#include "coop/coop_levels.h"
+#include "coop/coop_objects.h" // coop: host_flush_consumes
 #include "xrserver.h"
 #include "level.h"
 #include "../xrEngine/x_ray.h"
@@ -45,7 +49,15 @@ CALifeStorageManager::~CALifeStorageManager()
 
 void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
 {
+	// coop: the console is not the only caller; refuse before Lua, last-save state or disk writes.
+	if (!coop::join::may_save_world())
+	{
+		Msg("! [coop] only the host can save the shared world");
+		return;
+	}
 	PROF_EVENT();
+	coop::on_blocking_work(); // coop: writing a big save blocks the frame, keep the session link alive
+	coop::objects::host_flush_consumes(); // coop: a thrown hand item is never kept by the save
 	LPCSTR game_saves_path = FS.get_path("$game_saves$")->m_Path;
 
 	string_path save_name;
@@ -87,6 +99,7 @@ void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
 		spawns().save(stream);
 		objects().save(stream);
 		registry().save(stream);
+		coop::levels::xfer_save(stream); // coop: split levels, the transfers in flight
 
 		source_count = stream.tell();
 		void* source_data = stream.pointer();
@@ -141,6 +154,7 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
 	objects().load(source);
 	spawns().remap_legacy(objects().objects());
 
+	coop::join::on_alife_objects_loaded(objects()); // coop: client role swap before registration
 	VERIFY(can_register_objects());
 	can_register_objects(false);
 	CALifeObjectRegistry::OBJECT_REGISTRY::iterator B = objects().objects().begin();
@@ -155,11 +169,13 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
 	}
 
 	registry().load(source);
+	coop::levels::xfer_load(source); // coop: split levels, the transfers in flight
 
 	can_register_objects(true);
 
 	for (I = B; I != E; ++I)
 		(*I).second->on_register();
+	coop::join::on_alife_registered(); // coop: a client's character put on the new level blind goes on its ground
 
 	if (!g_pGameLevel)
 		return;
@@ -169,6 +185,14 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
 
 bool CALifeStorageManager::load(LPCSTR save_name_no_check)
 {
+	// coop: a received snapshot can only be loaded by the active join pipeline.
+	if (coop::join::is_client_cache_save(save_name_no_check) && !coop::join::client_loading_world())
+	{
+		// the phase names why it is refused
+		Msg("! [coop] the received world [%s] is not loaded: the join phase is %s, not loading-world", save_name_no_check,
+		    coop::phase_name(coop::mgr().phase()));
+		return false;
+	}
 	LPCSTR game_saves_path = FS.get_path("$game_saves$")->m_Path;
 
 	string_path save_name;
@@ -190,9 +214,10 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
 		strconcat(sizeof(m_save_name), m_save_name, save_name, SAVE_EXTENSION);
 	}
 	string_path file_name;
-	FS.update_path(file_name, "$game_saves$", m_save_name);
+	CSavedGameWrapper::saved_game_full_name(save_name, file_name); // coop: also resolves the private join cache
 
-	xr_strcpy(g_last_saved_game, save_name);
+	if (!coop::join::is_client_cache_save(save_name)) // coop: the private cache must not become "continue" (b73)
+		xr_strcpy(g_last_saved_game, save_name);
 	xr_strcpy(g_bug_report_file, file_name);
 
 	IReader* stream;

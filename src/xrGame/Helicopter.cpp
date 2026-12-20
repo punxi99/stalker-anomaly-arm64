@@ -1,5 +1,7 @@
 #include "pch_script.h"
 #include "helicopter.h"
+#include "coop/coop_objects.h"
+#include "coop/coop_presence.h"
 #include "xrserver_objects_alife.h"
 #include "../xrphysics/PhysicsShell.h"
 #include "level.h"
@@ -401,6 +403,18 @@ void CHelicopter::UpdateCL()
 {
 	inherited::UpdateCL();
 	CExplosive::UpdateCL();
+	coop::presence::on_heli_state(this, coop_flags(), GetfHealth(), coop_aim()); // coop: the host's scripts run the machine
+	if (state() != CHelicopter::eDead && coop::objects::client_drive_pose(this)) // coop: the host flies and shoots
+	{
+		if (PPhysicsShell())
+			PPhysicsShell()->SetTransform(XFORM(), mh_unspecified);
+		if (m_engineSound._feedback()) // coop: the rotor flies with it
+			m_engineSound.set_position(XFORM().c);
+		coop_update_weapons();
+		UpdateHeliParticles();
+		smart_cast<IKinematics*>(Visual())->CalculateBones();
+		return;
+	}
 	if (PPhysicsShell() && (state() == CHelicopter::eDead))
 	{
 		PPhysicsShell()->InterpolateGlobalTransform(&XFORM());

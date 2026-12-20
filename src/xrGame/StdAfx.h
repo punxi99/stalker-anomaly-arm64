@@ -48,3 +48,11 @@
 #include "../xrCore/profiler.h"
 
 #include "pch_script.h"
+// coop (R3, Apple-адаптация): b73 собирал xrGame с PCH, где CActor и CSE_ALife* уже объявлены до coop-хедеров.
+// Без PCH elaborated-type-specifier `class CActor` в coop/*.h порождает ложный forward-decl в namespace
+// coop::players, а CSE_ALife* остаются неполными. Инклуды даются только цели xrGame_coop (RAYLINK_XRGAME_COOP):
+// стоковые TU обязаны собираться без них (порядок включений ломает luabind).
+#if defined(RAYLINK_XRGAME_COOP)
+#include "Actor.h"
+#include "xrServerEntities/xrServer_Objects_ALife_Monsters.h"
+#endif

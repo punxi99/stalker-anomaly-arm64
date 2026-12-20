@@ -25,6 +25,12 @@
 #include "memory_manager.h"
 #include "../xrEngine/IGame_Persistent.h"
 
+#include "stalker_movement_manager_smart_cover.h"
+#include "movement_manager_space.h"
+#include "stalker_planner.h"
+#include "ai_sounds.h"
+#include "coop/coop_ai.h" // coop: the ghost of a map server
+
 #ifndef MASTER_GOLD
 #	include "actor.h"
 #	include "ai_debug.h"
@@ -129,6 +135,11 @@ void CSoundMemoryManager::feel_sound_new(CObject* object, int sound_type, CSound
                                          const Fvector& position, float sound_power)
 {
 	PROF_EVENT("CSoundMemoryManager::feel_sound_new");
+	PROF_EVENT("SoundMemory::feel_sound_new");
+	if (coop::npc_ai::ghost(object)) // coop: a map server's actor is nobody
+		return;
+	if (coop::npc_ai::debug_unseen(object)) // coop: the server's debug, invisible to the AI (ai_ignore_actor per player)
+		return;
 #ifndef MASTER_GOLD
 	if (object && smart_cast<CActor*>(object) && psAI_Flags.test(aiIgnoreActor))
 		return;

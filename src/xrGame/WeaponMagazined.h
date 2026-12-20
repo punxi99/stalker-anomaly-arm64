@@ -204,6 +204,7 @@ public:
 		m_iCurFireMode = mode;
 		SetQueueSize(GetCurrentFireMode());
 	};
+	int GetFireModeIndex() const { return m_iCurFireMode; } // coop: the fire mode a client's weapon report names
 
 	virtual void save(NET_Packet& output_packet);
 	virtual void load(IReader& input_packet);

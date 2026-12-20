@@ -152,6 +152,9 @@ BOOL CEffect_Rain::RayPick(const Fvector& s, const Fvector& d, float& range, col
 #ifdef _EDITOR
     Tools->RayPick (s,d,range);
 #else
+	if (!g_pGameLevel || !g_pGameLevel->bReady)
+		return false;
+
 	collide::rq_result RQ;
 	CObject* E = g_pGameLevel->CurrentViewEntity();
 	bRes = g_pGameLevel->ObjectSpace.RayPick(s, d, range, tgt, RQ, E);
@@ -186,6 +189,8 @@ void CEffect_Rain::OnFrame()
 #ifdef DEDICATED_SERVER
     return;
 #endif
+	if (g_dedicated_server)
+		return; // Anomaly Coop: no drops to see, no sound to hear
 
 	// Parse states
 	float rain_density = g_pGamePersistent->Environment().CurrentEnv->rain_density;

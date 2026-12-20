@@ -17,6 +17,10 @@
 #include "psy_dog_state_manager.h"
 #include "../../../alife_object_registry.h"
 #include "../../../../xrServerEntities/xrserver_objects_alife_monsters.h"
+#include "../../../coop/coop_monster_fx.h"
+#include "../../../coop/coop_ai.h" // coop: is_player
+#include "../../../coop/coop_remote.h"
+#include "xrCoop/coop_enemy_rules.h"
 
 CPsyDog::CPsyDog()
 {
@@ -163,6 +167,18 @@ void CPsyDog::Think()
 }
 
 
+// coop: Think never runs on a puppet, and the aura is a look on this machine's actor
+void CPsyDog::UpdateCL()
+{
+	inherited::UpdateCL();
+	const u32 now = Device.dwTimeGlobal;
+	if (now >= m_coop_aura_next && g_Alive() && coop::remote::is_remote_creature(this))
+	{
+		m_coop_aura_next = now + 250;
+		m_aura->update_schedule();
+	}
+}
+
 void CPsyDog::net_Destroy()
 {
 	m_aura->on_death();
@@ -280,11 +296,25 @@ void CPsyDogPhantom::Think()
 	setVisible(TRUE);
 	setEnabled(TRUE);
 
-	CParticlesPlayer::StartParticles(m_particles_appear, Fvector().set(0.0f, 0.1f, 0.0f), ID());
+	coop_appear();
+	coop::monster_fx::host_shown(this, coop::monster_fx::kPhantomAppear); // coop: the clients see the phantom appear
 
 	if (EnemyMan.get_enemy() != Actor())
+	{
+		// coop: at a remote player - his machine shakes its actor
+		coop::monster_fx::host_send(EnemyMan.get_enemy(), this, coop::monster_fx::kPsyDogAppear, 0, 0.f);
 		return;
+	}
+	appear_fx_on_actor();
+}
 
+void CPsyDogPhantom::coop_appear()
+{
+	CParticlesPlayer::StartParticles(m_particles_appear, Fvector().set(0.0f, 0.1f, 0.0f), ID());
+}
+
+void CPsyDogPhantom::appear_fx_on_actor()
+{
 	Actor()->Cameras().AddCamEffector(xr_new<CMonsterEffectorHit>(m_appear_effector.ce_time,
 	                                                              m_appear_effector.ce_amplitude,
 	                                                              m_appear_effector.ce_period_number,
@@ -298,7 +328,10 @@ void CPsyDogPhantom::Think()
 void CPsyDogPhantom::Hit(SHit* pHDS)
 {
 	if (is_wait_to_destroy_object()) return;
-	if ((pHDS->who == EnemyMan.get_enemy()) && (pHDS->who != 0)) destroy_me();
+	// coop: any player's shot dispels it: a second player could not, only its own target
+	if (coop::enemy_rules::phantom_dispelled(pHDS->who != 0, pHDS->who == EnemyMan.get_enemy(),
+	                                         coop::npc_ai::is_player(pHDS->who), coop::remote::is_remote_creature(this)))
+		destroy_me();
 }
 
 void CPsyDogPhantom::net_Destroy()

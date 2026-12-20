@@ -59,7 +59,8 @@ void CSoundRender_Emitter::update(float dt)
 	if (need_preplay_update && m_current_state < stPlaying && starting_delay == 0.f)
 	{
 		PROF_EVENT("Sound: distance delay");
-		if (_valid(p_source.position) && !p_source.position.similar(Fvector().set(0.f, 0.f, 0.f)) && owner_data && source() && source()->channels_num() == 1)
+		// Anomaly Coop: positional_source() = stock channels_num() == 1, plus a stereo source mixed down (sm_Mono3D)
+		if (_valid(p_source.position) && !p_source.position.similar(Fvector().set(0.f, 0.f, 0.f)) && owner_data && source() && positional_source())
 		{
 			//Smooth Ramp Using Hermite(Smootherstep)
 			static auto CalculateSmoothSoundDelay = [](float distance, float speedOfSound, float rampStart, float rampRange)
@@ -132,8 +133,8 @@ void CSoundRender_Emitter::update(float dt)
 	}
 	case stStarting:
 		if (iPaused) break;
-		fTimeStarted = fTime;
-		fTimeToStop = fTime + (get_length_sec() / psSpeedOfSound); 
+		fTimeStarted = fTime - starting_offset;
+		fTimeToStop = fTime + ((get_length_sec() - starting_offset) / psSpeedOfSound);
 		fTimeToPropagade = fTime;
 		fade_volume = 1.f;
 		occluder_volume = SoundRender->get_occlusion(p_source.position, .2f, occluder);
@@ -143,7 +144,7 @@ void CSoundRender_Emitter::update(float dt)
 		if (update_culling(dt))
 		{
 			m_current_state = stPlaying;
-			set_cursor(0);
+			set_cursor(calc_cursor(fTimeStarted, fTime, get_length_sec(), source()->m_wformat));
 			SoundRender->i_start(this);
 		}
 		else

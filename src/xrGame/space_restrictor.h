@@ -12,6 +12,8 @@
 #include "restriction_space.h"
 #include "script_export_space.h"
 
+class CScriptZone;
+
 class CSpaceRestrictor : public CGameObject
 {
 private:
@@ -61,6 +63,9 @@ public:
 	virtual void spatial_move();
 	IC bool actual() const;
 	virtual CSpaceRestrictor* cast_restrictor() { return this; }
+	virtual CCustomZone* cast_custom_zone() { return nullptr; }
+	virtual CGameObject* cast_game_object() { return this; }
+	virtual CScriptZone* cast_script_zone() { return nullptr; }
 	virtual bool register_schedule() const { return false; }
 
 	IC RestrictionSpace::ERestrictorTypes restrictor_type() const;

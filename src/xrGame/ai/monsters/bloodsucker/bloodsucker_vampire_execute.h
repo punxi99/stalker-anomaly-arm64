@@ -18,6 +18,8 @@ class CStateBloodsuckerVampireExecute : public CState<_Object>
 	u32 time_vampire_started;
 
 	bool m_effector_activated;
+	// coop: the remote player's character the grip is on; -1: the actor (stock)
+	u16 m_coop_target;
 
 public:
 	CStateBloodsuckerVampireExecute(_Object* obj) : inherited(obj)

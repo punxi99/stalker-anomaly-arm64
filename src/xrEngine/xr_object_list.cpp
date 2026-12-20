@@ -10,6 +10,7 @@
 #include "../xrCore/net_utils.h"
 
 #include "CustomHUD.h"
+#include "../xrCoop/coop_puppet_index.h" // Anomaly Coop (PERF-3): object_order, the order of the walk as a number
 
 class fClassEQ
 {
@@ -34,8 +35,13 @@ CObjectList::~CObjectList()
 {
 	R_ASSERT(objects_active.empty());
 	R_ASSERT(objects_sleeping.empty());
-	R_ASSERT(destroy_queue.empty());
+    ProcessDestroyQueueImpl(force_destroy_queue);
+    ProcessDestroyQueueImpl(destroy_queue);
+    R_ASSERT(destroy_queue.empty());
+    R_ASSERT(force_destroy_queue.empty());
 	//. R_ASSERT ( map_NETID.empty() );
+
+    ClearProcessDestroyQueueFromDevice();
 }
 
 CObject* CObjectList::FindObjectByName(shared_str name)
@@ -84,6 +90,7 @@ void CObjectList::o_activate(CObject* O)
 	VERIFY(O && O->processing_enabled());
 	o_remove(objects_sleeping, O);
 	objects_active.push_back(O);
+	coop::object_order::put(O, m_order_serial, false); // Anomaly Coop (PERF-3)
 	O->MakeMeCrow();
 }
 
@@ -92,6 +99,7 @@ void CObjectList::o_sleep(CObject* O)
 	VERIFY(O && !O->processing_enabled());
 	o_remove(objects_active, O);
 	objects_sleeping.push_back(O);
+	coop::object_order::put(O, m_order_serial, true); // Anomaly Coop (PERF-3)
 	O->MakeMeCrow();
 }
 
@@ -195,8 +203,10 @@ void CObjectList::clear_crow_vec(Objects& o)
 	o.clear_not_free();
 }
 
+extern BOOL mt_Scheduler;
 void CObjectList::Update(bool bForce)
 {
+	PROF_EVENT("CObjectList::Update");
 	if (!Device.Paused() || bForce)
 	{
 		// Clients
@@ -204,113 +214,115 @@ void CObjectList::Update(bool bForce)
 		{
 			// Select Crow-Mode
 			Device.Statistic->UpdateClient_updated = 0;
-
-			Objects& crows = m_crows[0];
+			Objects workload;
+			workload.reserve(objects_active.capacity());
 
 			{
-				Objects& crows1 = m_crows[1];
-				crows.insert(crows.end(), crows1.begin(), crows1.end());
-				crows1.clear_not_free();
+				PROF_EVENT("CObjectList::Update/Crows");
+				Objects& crows = m_crows[0];
+				{
+					Objects& crows1 = m_crows[1];
+					crows.insert(crows.end(), crows1.begin(), crows1.end());
+					crows1.clear_not_free();
+				}
+
+				Device.Statistic->UpdateClient_crows = crows.size();
+				Objects* required_workload;
+				// Anomaly Coop: a crow is an object the renderer saw. A map server sees nothing and serves the players' clients:
+				// every object updates each frame, or they would all move at the rate of the scheduler
+				if (!psDeviceFlags.test(rsDisableObjectsAsCrows) && !g_dedicated_server)
+					required_workload = &crows;
+				else
+				{
+					required_workload = &objects_active;
+					clear_crow_vec(crows);
+				}
+
+				Device.Statistic->UpdateClient.Begin();
+				Device.Statistic->UpdateClient_active = objects_active.size();
+				Device.Statistic->UpdateClient_total = objects_active.size() + objects_sleeping.size();
+
+				{
+					PROF_EVENT("CObjectList::Update/CopyWorkload");
+					workload = *required_workload;
+				}
+
+				crows.clear_not_free();
+
+				for (const auto obj : workload)
+				{
+					obj->IAmNotACrowAnyMore();
+					obj->dwFrame_AsCrow = u32(-1);
+				}
 			}
 
-#if 0
-            std::sort (crows.begin(), crows.end());
-            crows.erase (
-                std::unique(
-                    crows.begin(),
-                    crows.end()
-                ),
-                crows.end()
-            );
-#else
-# ifdef DEBUG
-            std::sort(crows.begin(), crows.end());
-            VERIFY(
-                std::unique(
-                    crows.begin(),
-                    crows.end()
-                ) == crows.end()
-            );
-# endif // ifdef DEBUG
-#endif
-
-			Device.Statistic->UpdateClient_crows = crows.size();
-			Objects* workload = 0;
-			if (!psDeviceFlags.test(rsDisableObjectsAsCrows))
-				workload = &crows;
-			else
 			{
-				workload = &objects_active;
-				clear_crow_vec(crows);
+				PROF_EVENT("CObjectList::Update/SingleUpdate");
+				for (const auto obj : workload)
+				{
+					SingleUpdate(obj);
+				}
 			}
-
-			Device.Statistic->UpdateClient.Begin();
-			Device.Statistic->UpdateClient_active = objects_active.size();
-			Device.Statistic->UpdateClient_total = objects_active.size() + objects_sleeping.size();
-
-			u32 const objects_count = workload->size();
-			CObject** objects = (CObject**)_alloca(objects_count * sizeof(CObject*));
-			std::copy(workload->begin(), workload->end(), objects);
-
-			crows.clear_not_free();
-
-			CObject** b = objects;
-			CObject** e = objects + objects_count;
-			for (CObject** i = b; i != e; ++i)
-			{
-				(*i)->IAmNotACrowAnyMore();
-				(*i)->dwFrame_AsCrow = u32(-1);
-			}
-
-			for (CObject** i = b; i != e; ++i)
-				SingleUpdate(*i);
 
 			Device.Statistic->UpdateClient.End();
 		}
 	}
 
 	// Destroy
-	if (!destroy_queue.empty())
-	{
-		// Info
-		for (Objects::iterator oit = objects_active.begin(); oit != objects_active.end(); oit++)
-			for (int it = destroy_queue.size() - 1; it >= 0; it--)
-			{
-				(*oit)->net_Relcase(destroy_queue[it]);
-			}
-		for (Objects::iterator oit = objects_sleeping.begin(); oit != objects_sleeping.end(); oit++)
-			for (int it = destroy_queue.size() - 1; it >= 0; it--) (*oit)->net_Relcase(destroy_queue[it]);
+    ProcessDestroyQueueImpl(force_destroy_queue);
+    if (mt_Scheduler)
+    {
+        xrCriticalSectionGuard guard(&Device.seqParallelBeforRenderCS);
+        Device.seqParallelBeforRender.push_back(xr_make_delegate(this, &CObjectList::ProcessDestroyQueue));
+    }
+    else
+        ProcessDestroyQueue();
+}
 
-		for (int it = destroy_queue.size() - 1; it >= 0; it--) Sound->object_relcase(destroy_queue[it]);
+void CObjectList::ProcessDestroyQueue()
+{
+    ProcessDestroyQueueImpl(destroy_queue);
+}
 
-		RELCASE_CALLBACK_VEC::iterator It = m_relcase_callbacks.begin();
-		RELCASE_CALLBACK_VEC::iterator Ite = m_relcase_callbacks.end();
-		for (; It != Ite; ++It)
-		{
-			VERIFY(*(*It).m_ID == (It - m_relcase_callbacks.begin()));
-			Objects::iterator dIt = destroy_queue.begin();
-			Objects::iterator dIte = destroy_queue.end();
-			for (; dIt != dIte; ++dIt)
-			{
-				(*It).m_Callback(*dIt);
-				g_hud->net_Relcase(*dIt);
-			}
-		}
+void CObjectList::ProcessDestroyQueueImpl(Objects& queue)
+{
+    if (!queue.empty())
+    {
+        PROF_EVENT("CObjectList::Update/destroy_queue");
+        for (int it = queue.size() - 1; it >= 0; it--)
+        {
+            auto obj = queue[it];
+            for (const auto oit : objects_active)
+                oit->net_Relcase(obj);
 
-		// Destroy
-		for (int it = destroy_queue.size() - 1; it >= 0; it--)
-		{
-			CObject* O = destroy_queue[it];
-			// Msg ("Object [%x]", O);
+            for (const auto oit : objects_sleeping)
+                oit->net_Relcase(obj);
+
+            if (Sound)
+                Sound->object_relcase(obj);
+
+            auto It = m_relcase_callbacks.begin();
+            auto Ite = m_relcase_callbacks.end();
+            for (; It != Ite; ++It)
+            {
+                VERIFY(*(*It).m_ID == (It - m_relcase_callbacks.begin()));
+                (*It).m_Callback(obj);
+            }
+
+            if (g_hud)
+                g_hud->net_Relcase(obj);
+
 #ifdef DEBUG
             if (debug_destroy)
-                Msg("Destroying object[%x][%x] [%d][%s] frame[%d]", fast_dynamic_cast<void*>(O), O, O->ID(), *O->cName(), Device.dwFrame);
+                Msg("Destroying object[%x][%x] [%d][%s] frame[%d]", fast_dynamic_cast<void*>(obj), obj, obj->ID(), *obj->cName(), Device.dwFrame);
 #endif // DEBUG
-			O->net_Destroy();
-			Destroy(O);
-		}
-		destroy_queue.clear();
-	}
+
+            obj->net_Destroy();
+            Destroy(obj);
+        }
+
+        queue.clear();
+    }
 }
 
 void CObjectList::net_Register(CObject* O)
@@ -341,7 +353,7 @@ void CObjectList::net_Unregister(CObject* O)
 
 int g_Dump_Export_Obj = 0;
 
-u32 CObjectList::net_Export(NET_Packet* _Packet, u32 start, u32 max_object_size)
+u32 CObjectList::net_Export(NET_Packet* _Packet, u32 start, u32 max_object_size, bool (*relevant)(CObject*))
 {
 	if (g_Dump_Export_Obj) Msg("---- net_export --- ");
 
@@ -352,7 +364,7 @@ u32 CObjectList::net_Export(NET_Packet* _Packet, u32 start, u32 max_object_size)
 		CObject* P = (start < objects_active.size())
 			             ? objects_active[start]
 			             : objects_sleeping[start - objects_active.size()];
-		if (P->net_Relevant() && !P->getDestroy())
+		if (P->net_Relevant() && !P->getDestroy() && (!relevant || relevant(P)))
 		{
 			Packet.w_u16(u16(P->ID()));
 			Packet.w_chunk_open8(position);
@@ -420,11 +432,28 @@ return (it==map_NETID.end())?0:it->second;
 */
 void CObjectList::Load()
 {
-	R_ASSERT(/*map_NETID.empty() &&*/ objects_active.empty() && destroy_queue.empty() && objects_sleeping.empty());
+	R_ASSERT(/*map_NETID.empty() &&*/ objects_active.empty() && force_destroy_queue.empty() && destroy_queue.empty() && objects_sleeping.empty());
+}
+
+void CObjectList::ClearProcessDestroyQueueFromDevice()
+{
+    auto Callback = xr_make_delegate(this, &CObjectList::ProcessDestroyQueue);
+    xrCriticalSectionGuard guard(&Device.seqParallelBeforRenderCS);
+    Device.seqParallelBeforRender.erase(
+        std::remove(
+            Device.seqParallelBeforRender.begin(),
+            Device.seqParallelBeforRender.end(),
+            Callback
+        ), Device.seqParallelBeforRender.end()
+    );
 }
 
 void CObjectList::Unload()
 {
+    ClearProcessDestroyQueueFromDevice();
+    ProcessDestroyQueueImpl(force_destroy_queue);
+    ProcessDestroyQueueImpl(destroy_queue);
+
 	if (objects_sleeping.size() || objects_active.size())
 		Msg("! objects-leaked: %d", objects_sleeping.size() + objects_active.size());
 
@@ -455,13 +484,21 @@ void CObjectList::Unload()
 		O->net_Destroy();
 		Destroy(O);
 	}
+
+    // Clear the destroy_queues from dangling pointers (Anomaly Coop, M3-C: ProcessDestroyQueueImpl выше мог их наполнить)
+    force_destroy_queue.clear();
+    destroy_queue.clear();
 }
 
 CObject* CObjectList::Create(LPCSTR name)
 {
 	CObject* O = g_pGamePersistent->ObjectPool.create(name);
 	// Msg("CObjectList::Create [%x]%s", O, name);
-	objects_sleeping.push_back(O);
+
+    if (O)
+	    objects_sleeping.push_back(O);
+	coop::object_order::put(O, m_order_serial, true); // Anomaly Coop (PERF-3): a null O gets nothing
+
 	return O;
 }
 
@@ -552,6 +589,31 @@ void CObjectList::relcase_unregister(int* ID)
 	m_relcase_callbacks.pop_back();
 }
 
+void CObjectList::relcase_visual_register(RELCASE_CALLBACK cb, int* ID)
+{
+    *ID = m_relcase_visual_callbacks.size();
+    m_relcase_visual_callbacks.push_back(SRelcasePair(ID, cb));
+}
+
+void CObjectList::relcase_visual_unregister(int* ID)
+{
+    VERIFY(m_relcase_visual_callbacks[*ID].m_ID == ID);
+    m_relcase_visual_callbacks[*ID] = m_relcase_visual_callbacks.back();
+    *m_relcase_visual_callbacks.back().m_ID = *ID;
+    m_relcase_visual_callbacks.pop_back();
+}
+
+void CObjectList::relcase_visual_invoke(CObject* obj)
+{
+    auto It = m_relcase_visual_callbacks.begin();
+    auto Ite = m_relcase_visual_callbacks.end();
+    for (; It != Ite; ++It)
+    {
+        VERIFY(*(*It).m_ID == (It - m_relcase_visual_callbacks.begin()));
+        (*It).m_Callback(obj);
+    }
+}
+
 void CObjectList::dump_list(Objects& v, LPCSTR reason)
 {
 	Objects::iterator it = v.begin();
@@ -570,7 +632,8 @@ void CObjectList::dump_list(Objects& v, LPCSTR reason)
 
 bool CObjectList::dump_all_objects()
 {
-	dump_list(destroy_queue, "destroy_queue");
+    dump_list(force_destroy_queue, "force_destroy_queue");
+    dump_list(destroy_queue, "destroy_queue");
 	dump_list(objects_active, "objects_active");
 	dump_list(objects_sleeping, "objects_sleeping");
 	dump_list(m_crows[0], "m_crows[0]");
@@ -583,7 +646,10 @@ void CObjectList::register_object_to_destroy(CObject* object_to_destroy)
 #ifdef DEBUG
 	VERIFY(!registered_object_to_destroy(object_to_destroy));
 #endif
-	destroy_queue.push_back(object_to_destroy);
+    if (object_to_destroy->getForceDestroy())
+        force_destroy_queue.push_back(object_to_destroy);
+    else
+	    destroy_queue.push_back(object_to_destroy);
 
 	Objects::iterator it = objects_active.begin();
 	Objects::iterator it_e = objects_active.end();

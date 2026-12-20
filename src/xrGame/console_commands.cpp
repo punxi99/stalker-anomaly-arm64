@@ -311,6 +311,10 @@ xr_token dead_body_collision_tokens[] =
 };
 
 void register_mp_console_commands();
+#include "coop/coop_manager.h"
+#include "coop/coop_join.h" // coop: save ownership includes mirror teardown
+#include "coop/coop_worldstate.h" // coop: time_factor gating
+#include "coop/coop_debug.h" // coop: the -dbg cheats in a session
 //-----------------------------------------------------------
 
 BOOL g_bCheckTime = FALSE;
@@ -1065,6 +1069,17 @@ public:
 
 	virtual void Execute(LPCSTR args)
 	{
+		if (!coop::join::may_save_world()) // coop: includes mirror teardown after disconnect
+			{ Msg("[coop] saving is disabled on a co-op client, the host saves the world"); return; }
+		// coop: a world server keeps its world in the autosaves of its game (coop_autosave: by time, when a map server starts or
+		// stops, at the end of the session; its operator saves with coop_autosave_now). A stock save asked by a script would land in
+		// the savedgames it shares with its creator's game under its ghost's name: a new game save would show up as
+		// "server - autosave" in the creator's own load menu.
+		if (g_coop_dedicated)
+		{
+			Msg("[coop] dedicated: the stock save '%s' is not written: a world server's world is in the autosaves of its game", args ? args : "");
+			return;
+		}
 #if 0
 		if (!Level().autosave_manager().ready_for_autosave()) {
 			Msg("! Cannot save the game right now!");
@@ -1152,6 +1167,8 @@ public:
 
 	virtual void Execute(LPCSTR args)
 	{
+		if (coop::mgr().is_client()) // coop: a client cannot load a save inside a session
+			{ Msg("! [coop] loading is disabled on a co-op client, use coop_disconnect first"); return; }
 		string_path saved_game;
 		strncpy_s(saved_game, sizeof(saved_game), args, _MAX_PATH - 1);
 
@@ -1243,6 +1260,8 @@ public:
 			return;
 		}
 
+		if (coop::mgr().is_client()) // coop: quick load is disabled inside a session
+			{ Msg("! [coop] loading is disabled on a co-op client, use coop_disconnect first"); return; }
 		if (!*g_last_saved_game)
 		{
 			Msg("! cannot load last saved game since it hasn't been specified");
@@ -1954,6 +1973,8 @@ public:
 			return;
 		}
 
+		if (coop::worldstate::refuse_engine_time_factor(time_factor)) // coop: no slow motion in a session (b73)
+			return;
 		Device.time_factor(time_factor);
 	}
 
@@ -1973,6 +1994,8 @@ public:
 	{
 		float time_factor = (float)atof(args);
 		clamp(time_factor, EPS, 1000.f);
+		if (coop::worldstate::refuse_engine_time_factor(time_factor)) // coop: no slow motion in a session
+			return;
 		Device.time_factor(time_factor);
 		if (!strstr(Core.Params, "-sound_constant_speed"))
 			psSpeedOfSound = time_factor;
@@ -2522,6 +2545,77 @@ public:
     }
 };
 
+// Add after other includes, before command classes
+#include "../Include/xrRender/particles_systems_library_interface.hpp"
+#include "../Layers/xrRender/PSLibrary.h"
+#include "GamePersistent.h"
+
+class CCC_Particle_TEST : public IConsole_Command
+{
+public:
+    CCC_Particle_TEST(LPCSTR N)
+        : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
+    virtual void Execute(LPCSTR args)
+    {
+        if (!g_pGameLevel)
+            return;
+        if (!Level().CurrentControlEntity())
+            return;
+
+        collide::rq_result l_rq;
+        if (Level().ObjectSpace.RayPick(Device.vCameraPosition, Device.vCameraDirection, 1000.f, collide::rqtBoth, l_rq, Level().CurrentControlEntity()))
+        {
+            int count = 1;
+            string256 string;
+            string[0] = 0;
+            sscanf(args, "%s %d", &string, &count);
+            for (int i = 0; i < count; ++i)
+            {
+                auto pParticle = CParticlesObject::Create(string, FALSE);
+
+                // Set up matrix and position
+                Fmatrix pos;
+                pos.identity();
+                pos.k.set(Level().CurrentControlEntity()->XFORM().k);
+                Fvector::generate_orthonormal_basis_normalized(pos.k, pos.j, pos.i);
+                pos.c.set(Fvector(Device.vCameraPosition).add(Fvector(Device.vCameraDirection).mul(l_rq.range)));
+                pParticle->UpdateParent(pos, zero_vel);
+                GamePersistent().ps_needtoplay.push_back(pParticle);
+            }
+        }
+    }
+    virtual void fill_tips(vecTips& tips, u32 mode)
+    {
+        particles_systems::library_interface const& library = GamePersistent().Environment().m_pRender->particles_systems_library();
+        for (PS::CPGDef const* const* it = library.particles_group_begin(); it != library.particles_group_end(); library.particles_group_next(it))
+            tips.push_back(library.particles_group_id(**it));
+    }
+};
+
+// coop: the engine's cheats of the -dbg key. In a co-op session a player's machine refuses them (the
+// server's debug decides, coop_debug on), the world server's g_god / g_unlimitedammo point at the personal flags (coop_dbg god);
+// outside a session they run as the stock. A cheat is a switch of one run: cfg_save writes nothing of it into user.ltx, and the
+// config of the start does not run it. coop::debug::refuse_local_cheat says why in the log.
+template <class Base>
+class CCC_CoopCheat : public Base
+{
+public:
+	using Base::Base;
+	virtual void Execute(LPCSTR args)
+	{
+		if (coop::debug::refuse_local_cheat(this->Name()))
+			return;
+		Base::Execute(args);
+	}
+	virtual void Save(IWriter*) {}
+};
+using CCC_CoopCheatMask = CCC_CoopCheat<CCC_Mask>;
+using CCC_CoopCheatFloat = CCC_CoopCheat<CCC_Float>;
+using CCC_CoopCheatJumpToLevel = CCC_CoopCheat<CCC_JumpToLevel>;
+using CCC_CoopCheatScript = CCC_CoopCheat<CCC_Script>;
+using CCC_CoopCheatScriptCommand = CCC_CoopCheat<CCC_ScriptCommand>;
+using CCC_CoopCheatPHGravity = CCC_CoopCheat<CCC_PHGravity>;
+
 void CCC_RegisterCommands()
 {
 	//Not needed for a singleplayer-only mod
@@ -2740,35 +2834,36 @@ void CCC_RegisterCommands()
 	CMD1(CCC_PHIterations, "ph_iterations");
 
 #ifdef DEBUG
-	CMD1(CCC_PHGravity, "ph_gravity");
+	CMD1(CCC_CoopCheatPHGravity, "ph_gravity"); // coop: refused on a player's machine in a session
 	CMD4(CCC_FloatBlock, "ph_timefactor", &phTimefactor, 0.000001f, 1000.f);
 	CMD4(CCC_FloatBlock, "ph_break_common_factor", &ph_console::phBreakCommonFactor, 0.f, 1000000000.f);
 	CMD4(CCC_FloatBlock, "ph_rigid_break_weapon_factor", &ph_console::phRigidBreakWeaponFactor, 0.f, 1000000000.f);
 	CMD4(CCC_Integer, "ph_tri_clear_disable_count", &ph_console::ph_tri_clear_disable_count, 0, 255);
 	CMD4(CCC_FloatBlock, "ph_tri_query_ex_aabb_rate", &ph_console::ph_tri_query_ex_aabb_rate, 1.01f, 3.f);
 	CMD3(CCC_Mask, "g_no_clip", &psActorFlags, AF_NO_CLIP);
-	CMD1(CCC_JumpToLevel, "jump_to_level");
-	CMD3(CCC_Mask, "g_god", &psActorFlags, AF_GODMODE);
-	CMD3(CCC_Mask, "g_unlimitedammo", &psActorFlags, AF_UNLIMITEDAMMO);
-	CMD1(CCC_Script, "run_script");
-	CMD1(CCC_ScriptCommand, "run_string");
+	CMD1(CCC_CoopCheatJumpToLevel, "jump_to_level"); // coop: refused on a player's machine in a session
+	CMD3(CCC_CoopCheatMask, "g_god", &psActorFlags, AF_GODMODE);
+	CMD3(CCC_CoopCheatMask, "g_unlimitedammo", &psActorFlags, AF_UNLIMITEDAMMO);
+	CMD1(CCC_CoopCheatScript, "run_script");
+	CMD1(CCC_CoopCheatScriptCommand, "run_string");
 	CMD1(CCC_TimeFactor, "time_factor");
 #endif // DEBUG
 
 	/* AVO: changing restriction to -dbg key instead of DEBUG */
 	//#ifndef MASTER_GOLD
 #ifdef MASTER_GOLD
-	if (0 != strstr(Core.Params, "-dbg"))
+	if (0 != Core.isDebug()) // b73 (the -dbg key, checked by the engine)
 	{
-		CMD1(CCC_JumpToLevel, "jump_to_level");
-		CMD3(CCC_Mask, "g_god", &psActorFlags, AF_GODMODE);
-		CMD3(CCC_Mask, "g_unlimitedammo", &psActorFlags, AF_UNLIMITEDAMMO);
-		CMD1(CCC_Script, "run_script");
-		CMD1(CCC_ScriptCommand, "run_string");
+		// coop: the cheats refuse on a player's machine in a session (CCC_CoopCheat above)
+		CMD1(CCC_CoopCheatJumpToLevel, "jump_to_level");
+		CMD3(CCC_CoopCheatMask, "g_god", &psActorFlags, AF_GODMODE);
+		CMD3(CCC_CoopCheatMask, "g_unlimitedammo", &psActorFlags, AF_UNLIMITEDAMMO);
+		CMD1(CCC_CoopCheatScript, "run_script");
+		CMD1(CCC_CoopCheatScriptCommand, "run_string");
 		//CMD3(CCC_Mask, "g_no_clip", &psActorFlags, AF_NO_CLIP);
-		CMD1(CCC_PHGravity, "ph_gravity");
+		CMD1(CCC_CoopCheatPHGravity, "ph_gravity");
 		CMD3(CCC_Mask, "log_missing_ini", &FS.m_Flags, FS.flPrintLTX);
-		CMD4(CCC_Float, "g_end_modif", &g_end_modif, 0.f, 10.f);
+		CMD4(CCC_CoopCheatFloat, "g_end_modif", &g_end_modif, 0.f, 10.f);
 	}
 #endif // MASTER_GOLD
 	//#endif // MASTER_GOLD
@@ -3341,4 +3436,6 @@ void CCC_RegisterCommands()
 	CMD1(CCC_MovePathQueryPosThreshold, "movement_manager_move_along_path_query_pos_threshold");
     CMD4(CCC_Integer, "show_actor_body", &showActorBody, 0, 2);
     CMD4(CCC_Integer, "disable_actor_body_rotation_delay", &disableActorBodyRotationDelay, 0, 1);
+
+	coop::register_console_commands(); // coop: before user.ltx is read, or its saved lines are "Unknown command" (b73)
 }

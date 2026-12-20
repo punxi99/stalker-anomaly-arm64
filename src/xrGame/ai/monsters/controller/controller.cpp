@@ -39,6 +39,8 @@
 
 #include "controller_psy_hit.h"
 #include "../monster_cover_manager.h"
+#include "../../../coop/coop_monster_fx.h"
+#include "../../../coop/coop_ai.h" // coop: player_god
 //#include "controller_psy_aura.h"
 
 #ifdef _DEBUG
@@ -425,8 +427,17 @@ void CController::control_hit()
 
 	// start postprocess
 	CActor* pA = const_cast<CActor *>(smart_cast<const CActor *>(EnemyMan.get_enemy()));
-	if (!pA) return;
+	if (!pA)
+	{
+		// coop: a remote player's character took the psy hit above (PlayerHit); his machine shakes
+		coop::monster_fx::host_send(EnemyMan.get_enemy(), this, coop::monster_fx::kControllerControl, 0, 0.f);
+		return;
+	}
+	control_fx_on_actor();
+}
 
+void CController::control_fx_on_actor()
+{
 	Actor()->Cameras().AddCamEffector(xr_new<CMonsterEffectorHit>(m_control_effector.ce_time,
 	                                                              m_control_effector.ce_amplitude,
 	                                                              m_control_effector.ce_period_number,
@@ -447,6 +458,7 @@ void CController::control_hit()
 void CController::UpdateCL()
 {
 	inherited::UpdateCL();
+	m_psy_hit->coop_update(); // coop: a client's tube whose end never came
 
 	if (m_sndShockEffector)
 	{
@@ -519,6 +531,7 @@ void CController::Die(CObject* who)
 
 void CController::net_Destroy()
 {
+	m_psy_hit->coop_abort(); // coop: a puppet that leaves mid-tube lets our actor go
 	inherited::net_Destroy();
 
 	FreeFromControl();
@@ -552,8 +565,14 @@ void CController::OnFreedFromControl(const CEntity* entity)
 void CController::draw_fire_particles()
 {
 	if (!EnemyMan.get_enemy()) return;
-	CEntityAlive* enemy = const_cast<CEntityAlive*>(EnemyMan.get_enemy());
 	if (!EnemyMan.see_enemy_now()) return;
+	draw_fire_particles_to(EnemyMan.get_enemy());
+}
+
+void CController::draw_fire_particles_to(const CEntityAlive* target) // coop: toward a given target (a remote player's character too)
+{
+	CEntityAlive* enemy = const_cast<CEntityAlive*>(target);
+	if (!enemy) return;
 
 	// вычислить позицию и направленность партикла
 	Fvector my_head_pos;
@@ -575,13 +594,6 @@ void CController::draw_fire_particles()
 		//		Hit_Psy						(enemy, m_tube_damage / 2.f);
 		play_control_sound_hit();
 	}
-
-	//m_sound_hit_fx.set_volume(10.0f);
-	//if(!m_sndShockEffector)
-	//	m_sndShockEffector = xr_new<SndShockEffector>();
-
-	//m_sndShockEffector->Start(m_sound_hit_fx._handle()->length_ms(), 10.f );
-	//m_sound_hit_fx.play_at_pos(this, Level().CurrentEntity()->Position());
 }
 
 void CController::psy_fire()
@@ -749,19 +761,26 @@ void CController::set_mental_state(EMentalState state)
 void CController::HitEntity(const CEntity* pEntity, float fDamage, float impulse, Fvector& dir,
                             ALife::EHitType hit_type, bool draw_hit_marks)
 {
-	if (pEntity == Actor() && !GodMode())
-	{
-		Actor()->conditions().PowerHit(m_stamina_hit, false);
-		if (Actor()->conditions().GetPower() < m_stamina_hit)
-		{
-			if (!Actor()->inventory().Action((u16)kDROP, CMD_STOP))
-			{
-				Actor()->g_PerformDrop();
-			}
-		}
-	}
+	if (pEntity == Actor())
+		stamina_hit_actor();
+	else if (!coop::npc_ai::player_god(pEntity)) // coop: a remote player's machine drains its own actor; not a god's
+		coop::monster_fx::host_send(pEntity, this, coop::monster_fx::kControllerStamina, 0, 0.f);
 
 	inherited::HitEntity(pEntity, fDamage, impulse, dir, hit_type, draw_hit_marks);
+}
+
+void CController::stamina_hit_actor()
+{
+	if (coop::npc_ai::player_god(Actor())) // coop: the god of the player it lands on, was GodMode() of the process
+		return;
+	Actor()->conditions().PowerHit(m_stamina_hit, false);
+	if (Actor()->conditions().GetPower() < m_stamina_hit)
+	{
+		if (!Actor()->inventory().Action((u16)kDROP, CMD_STOP))
+		{
+			Actor()->g_PerformDrop();
+		}
+	}
 }
 
 bool CController::tube_ready() const

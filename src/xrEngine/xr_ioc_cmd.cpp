@@ -18,6 +18,7 @@
 
 #include "xr_object.h"
 #include "MonitorList.h"
+#include "renderdoc_integration.h" // Anomaly Coop (M3-C, R3): rdoc_* console commands
 
 xr_token* vid_quality_token = NULL;
 
@@ -121,6 +122,61 @@ class CCC_DbgStrDump : public IConsole_Command
 public:
 	CCC_DbgStrDump(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
 	virtual void Execute(LPCSTR args) { g_pStringContainer->dump(); }
+};
+
+class CCC_RenderDoc : public IConsole_Command
+{
+protected:
+	int Value(LPCSTR args, int fallback) { return (args && args[0]) ? atoi(args) : fallback; }
+
+public:
+	CCC_RenderDoc(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
+};
+
+class CCC_RenderDocCapture : public CCC_RenderDoc
+{
+	enum { frames_max = 60 };
+
+public:
+	CCC_RenderDocCapture(LPCSTR N) : CCC_RenderDoc(N) {};
+
+	virtual void Execute(LPCSTR args)
+	{
+		int frames = Value(args, 1);
+		if (frames < 1 || frames > frames_max) InvalidSyntax();
+		else renderdoc_trigger_capture(u32(frames));
+	}
+
+	virtual void Info(TInfo& I) { xr_sprintf(I, sizeof(I), "frame count in range [1,%d], 1 when omitted", frames_max); }
+};
+
+class CCC_RenderDocOpen : public CCC_RenderDoc
+{
+public:
+	CCC_RenderDocOpen(LPCSTR N) : CCC_RenderDoc(N) {};
+
+	virtual void Execute(LPCSTR args) { renderdoc_open_replay_ui(); }
+};
+
+class CCC_RenderDocOverlay : public CCC_RenderDoc
+{
+public:
+	CCC_RenderDocOverlay(LPCSTR N) : CCC_RenderDoc(N) {};
+
+	virtual void Execute(LPCSTR args)
+	{
+		if (!args || !args[0])
+		{
+			Msg("* [RDC] overlay %s", renderdoc_overlay_enabled() ? "on" : "off");
+			return;
+		}
+
+		int visible = Value(args, 0);
+		if (visible < 0 || visible > 1) InvalidSyntax();
+		else renderdoc_set_overlay(visible != 0);
+	}
+
+	virtual void Info(TInfo& I) { xr_strcpy(I, "0 hides, 1 shows, empty prints the state"); }
 };
 
 //-----------------------------------------------------------------------
@@ -601,8 +657,7 @@ public:
 		GetClientRect(Device.m_hWnd, &winRect);
 		Device.clientWidth = winRect.right;
 		Device.clientHeight = winRect.bottom;
-		MapWindowPoints(Device.m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
-		ClipCursor(&winRect);
+		Device.UpdateCursorClip(true); // Anomaly Coop: free cursor in windowed menus (owner, 2026-10-23)
 	}
 };
 //-----------------------------------------------------------------------
@@ -1007,6 +1062,7 @@ extern float g_dispersion_base;
 extern float g_dispersion_factor;
 extern int g_ai_unlimited_ammo;
 float g_AimLookFactor = 1.f;
+int g_free_cursor = 1; // Anomaly Coop: free cursor in windowed menus (owner, 2026-10-23): 1 = the cursor leaves a windowed game window while a menu is open, 0 = stock lock
 
 int ps_framelimiter = 0;
 extern u32 g_crosshair_color;
@@ -1042,6 +1098,9 @@ void CCC_Register()
 	CMD1(CCC_SaveCFG, "cfg_save");
 	CMD1(CCC_LoadCFG, "cfg_load");
 	CMD1(CCC_DumpCVars, "dump_cvar");
+	CMD1(CCC_RenderDocCapture, "rdoc_capture"); // Anomaly Coop (M3-C, R3): render-doc console commands (M3-B staged hook, файл уже в apple)
+	CMD1(CCC_RenderDocOpen, "rdoc_open");
+	CMD1(CCC_RenderDocOverlay, "rdoc_overlay");
 #ifdef XR_PLATFORM_APPLE
 	xr_gfx::RegisterCommands();
 #endif
@@ -1089,6 +1148,7 @@ void CCC_Register()
 	CMD4(CCC_Float, "g_dispersion_base", &g_dispersion_base, 0.0f, 5.0f);
 	CMD4(CCC_Float, "g_dispersion_factor", &g_dispersion_factor, 0.1f, 10.0f);
 	CMD4(CCC_Integer, "g_ai_unlimited_ammo", &g_ai_unlimited_ammo, 0, 1);
+	CMD4(CCC_Integer, "g_free_cursor", &g_free_cursor, 0, 1); // Anomaly Coop: free cursor in windowed menus (owner, 2026-10-23)
 
 	// Render device states
 	CMD4(CCC_Integer, "r__supersample", &ps_r__Supersample, 1, 4);

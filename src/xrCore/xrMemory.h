@@ -40,7 +40,16 @@ public:
 	};
 
 public:
+	// Defaulted (see xrMemory_pso.h): with the NSDMIs above/below the dispatch pointers are
+	// constant-initialized, so the whole Memory object is STATICALLY initialized. A user-provided
+	// constructor would make it dynamically initialized — back to the static-init-order fiasco
+	// (dx103DFluidManager's global FluidManager reads Memory.mem_fill before this TU's init runs).
+	// The b73 constructor body only set these three pointers — the NSDMIs keep that exact state.
+#ifndef DEBUG_MEMORY_MANAGER
+	xrMemory() = default;
+#else
 	xrMemory();
+#endif
 	void _initialize(BOOL _debug_mode = FALSE);
 	void _destroy();
 
@@ -75,9 +84,9 @@ public:
 #endif // DEBUG_MEMORY_NAME
 	void mem_free(void* p);
 
-	pso_MemCopy* mem_copy;
-	pso_MemFill* mem_fill;
-	pso_MemFill32* mem_fill32;
+	pso_MemCopy* mem_copy = xrMemCopy_x86; // constant: statically initialized (see xrMemory_pso.h)
+	pso_MemFill* mem_fill = xrMemFill_x86;
+	pso_MemFill32* mem_fill32 = xrMemFill32_x86;
 };
 
 extern XRCORE_API xrMemory Memory;
@@ -85,9 +94,20 @@ extern XRCORE_API xrMemory Memory;
 #undef ZeroMemory
 #undef CopyMemory
 #undef FillMemory
+// On Apple the ZeroMemory/FillMemory dispatch goes straight to memset: the Memory.mem_fill
+// indirection is a global function pointer, and clang initializes globals in an order where other
+// translation units' static initializers (dx103DFluidManager's FluidManager) call it BEFORE the
+// xrMemory constructor has run. On Apple the CPU-feature dispatch of xrMemory::_initialize() always
+// selects the portable xrMemFill_x86 anyway, so memset is semantically identical and
+// static-initialization-safe. (Windows keeps the b73 dispatch.)
+#ifdef __APPLE__
+#define ZeroMemory(a,b) memset(a,0,b)
+#define FillMemory(a,b,c) memset(a,c,b)
+#else
 #define ZeroMemory(a,b) Memory.mem_fill(a,0,b)
-#define CopyMemory(a,b,c) memcpy(a,b,c) //. CopyMemory(a,b,c)
 #define FillMemory(a,b,c) Memory.mem_fill(a,c,b)
+#endif
+#define CopyMemory(a,b,c) memcpy(a,b,c) //. CopyMemory(a,b,c)
 
 // delete
 #ifdef __BORLANDC__

@@ -11,9 +11,24 @@ endif()
 
 include(AnomalyGameApp)
 
+# RAYLINK_COOP: the coop hooks are merged into always-compiled stock files (GamePersistent.cpp,
+# script_engine_export.cpp, x_ray_apple.inc, device.cpp, ...), so the app target cannot link
+# without the coop implementations. Review verdict: unsupported combinations are rejected at
+# configure time, not at link time. Supported: -DRAYLINK_COOP=ON (default for the game).
+if(ANOMALY_BUILD_APP AND NOT RAYLINK_COOP)
+    message(FATAL_ERROR
+        "anomaly app: the merged coop hooks require the network core. "
+        "Configure with -DRAYLINK_COOP=ON (and optionally -DRAYLINK_GAME=ON). "
+        "A RAYLINK_COOP=OFF app build is not supported: the hooks are part of the stock code now.")
+endif()
+
 add_executable(anomaly main.cpp Unattended.mm)
 target_include_directories(anomaly PRIVATE "${PROJECT_SOURCE_DIR}/src")
-target_link_libraries(anomaly PRIVATE xrEngine xrGame xrRender_R4 metal_d3d11 anomaly_apple_shell anomaly_launcher "-framework Foundation" "$<$<NOT:$<BOOL:${ANOMALY_IOS}>>:-framework AppKit>")
+target_link_libraries(anomaly PRIVATE xrEngine xrGame xrRender_R4 metal_d3d11 anomaly_apple_shell anomaly_launcher
+    # RAYLINK_COOP: OBJECT libraries don't propagate link deps to consumers (CMake), and xrGame_coop
+    # is an OBJECT library, so the coop network core must be linked here explicitly.
+    "$<$<BOOL:${RAYLINK_COOP}>:xrCoop_core>"
+    "-framework Foundation" "$<$<NOT:$<BOOL:${ANOMALY_IOS}>>:-framework AppKit>")
 anomaly_configure_game_app(anomaly DISPLAY_NAME "Anomaly")
 # anomaly_launcher is Swift: CMake would link with swiftc, which does not take the C++ link flags (-fsanitize, ...); the C++ driver does,
 # and the Swift runtime's paths come with anomaly_launcher's INTERFACE link options.

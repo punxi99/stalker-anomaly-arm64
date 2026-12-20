@@ -70,6 +70,10 @@
 
 #include "Torch.h"
 #include "Flashlight.h"
+#include "coop/coop_events.h"
+#include "coop/coop_callgate.h"
+#include "coop/coop_items.h" // coop: a setter on the decider is the item's new baseline
+#include "coop/coop_ai.h" // coop: get_luminocity of a player's character (the light estimate)
 
 namespace MemorySpace
 {
@@ -2015,6 +2019,8 @@ void CScriptGameObject::buy_supplies(CScriptIniFile* ini_file, LPCSTR section)
 		return;
 	}
 
+	if (coop::callgate::client_gate("game_object:buy_supplies", &object()) == coop::calls::Gate::Refuse)
+		return; // coop: a trader's stock is a world spawn (the event router refused it too)
 	inventory_owner->buy_supplies(
 		*ini_file,
 		section
@@ -2308,6 +2314,7 @@ void CScriptGameObject::SetArtefactAdditionalInventoryWeight(float value)
 
 void CScriptGameObject::AttachVehicle(CScriptGameObject* veh, bool bForce)
 {
+	if (veh && coop::events::client_refuse_vehicle(&veh->object())) return; // coop: the host drives cars
 	CActor* actor = smart_cast<CActor*>(&object());
 	if (actor)
 	{
@@ -2496,6 +2503,15 @@ float CScriptGameObject::GetLuminocityHemi()
 
 float CScriptGameObject::GetLuminocity()
 {
+	// coop: the render's light of an object nobody draws here is stale, and on a map server it is 0 for ever
+	// (CROS_impl starts at 0 and is refreshed when the object is drawn). A script that judges vision by it - a stealth mod
+	// may read who:get_luminocity() and ignore the luminocity the engine hands it - would see a player's character in
+	// pitch dark. The
+	// estimate the engine's own vision takes (visual_memory_manager.cpp object_luminocity) answers here too: a remote
+	// player's character, and a creature near a player who is not the host.
+	float estimate = 0.f;
+	if (coop::npc_ai::player_luminocity(&object(), estimate) || coop::npc_ai::creature_luminocity(&object(), estimate))
+		return estimate;
 	CObject* e = smart_cast<CObject*>(&object());
 	if (!e || !e->renderable_ROS())
 	{
@@ -2596,6 +2612,7 @@ void CScriptGameObject::SetRemainingUses(u8 value)
 		return;
 
 	eItm->SetRemainingUses(value);
+	coop::items::decider_wrote(IItm, coop::owner::Setter::Uses); // coop: the decider's write
 }
 
 u8 CScriptGameObject::GetRemainingUses()
@@ -2652,6 +2669,10 @@ u32 CScriptGameObject::GetSpatialType()
 
 void CScriptGameObject::DestroyObject()
 {
+	// coop: counted with the other calls; the decision is the event router's on_destroy
+	// (an own or free item goes to the host, an object outside the host's world is local, the rest is the host's)
+	if (coop::callgate::client_gate_own("game_object:destroy_object", coop::callgate::own_destroy(object().ID())) == coop::calls::Gate::Refuse)
+		return;
 	object().DestroyObject();
 }
 

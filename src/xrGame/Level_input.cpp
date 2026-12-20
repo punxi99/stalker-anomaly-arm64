@@ -17,6 +17,7 @@
 
 #include "actor.h"
 #include "huditem.h"
+#include "xrCoop/coop_silence_pause.h"
 #include "UIGameCustom.h"
 #include "UI/UIDialogWnd.h"
 #include "../xrEngine/xr_input.h"
@@ -71,6 +72,7 @@ void CLevel::IR_OnMouseWheel(int direction)
 #endif
 	/* avo: end */
 
+	if (!CurrentGameUI()) return; // coop: see IR_OnMouseMove
 	if (CurrentGameUI()->IR_UIOnMouseWheel(direction)) return;
 	if (Device.Paused()
 #ifdef DEBUG
@@ -120,6 +122,8 @@ void CLevel::IR_OnMouseMove(int dx, int dy)
     /* avo: end */
 #endif // INPUT_CALLBACKS
 
+	// coop: a client's level takes the mouse while it loads, before the HUD exists
+	if (!CurrentGameUI()) return;
 	if (CurrentGameUI()->IR_UIOnMouseMove(dx, dy)) return;
 	if (Device.Paused() && !IsDemoPlay()
 #ifdef DEBUG
@@ -214,7 +218,8 @@ void CLevel::IR_OnKeyboardPress(int key)
         if (Device.editor())	return;
 #endif // INGAME_EDITOR
 
-		if (!g_block_pause && (IsGameTypeSingle() || IsDemoPlay()))
+		// coop: the toggle below goes by the device's word, which never turns where the clock cannot stop
+		if (!g_block_pause && (IsGameTypeSingle() || IsDemoPlay()) && coop::pause_key_acts(g_pGamePersistent->CanBePaused()))
 		{
 #ifdef DEBUG
             if(psActorFlags.test(AF_NO_CLIP))
@@ -678,6 +683,10 @@ void CLevel::IR_OnMouseStop(int /**axis/**/, int /**value/**/)
 void CLevel::IR_OnActivate()
 {
 	if (!pInput) return;
+	// coop: IGame_Level::Load captures input before the level is ready; replaying held movement keys
+	// then ran the Lua key hook on a world still loading (access violation in lua_next on a co-op client
+	// whose join started while the player held a key). Nothing to move yet: replay only in a ready level.
+	if (!bReady) return;
 	int i;
 	for (i = 0; i < CInput::COUNT_KB_BUTTONS; i++)
 	{

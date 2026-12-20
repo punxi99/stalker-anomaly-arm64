@@ -553,31 +553,6 @@ void ScriptImGui::script_register(::lua_State* L)
 			value("NoAssumedClosure", (int)ImGuiTabItemFlags_NoAssumedClosure)
 		],
 
-		class_<enum_exporter<ImGuiHoveredFlags_>>("ImGuiHoveredFlags")
-		.enum_("ImGuiHoveredFlags")
-		[
-			value("ChildWindows", (int)ImGuiHoveredFlags_ChildWindows),
-			value("RootWindow", (int)ImGuiHoveredFlags_RootWindow),
-			value("AnyWindow", (int)ImGuiHoveredFlags_AnyWindow),
-			value("NoPopupHierarchy", (int)ImGuiHoveredFlags_NoPopupHierarchy),
-			value("DockHierarchy", (int)ImGuiHoveredFlags_DockHierarchy),
-			value("AllowWhenBlockedByPopup", (int)ImGuiHoveredFlags_AllowWhenBlockedByPopup),
-			value("AllowWhenBlockedByActiveItem", (int)ImGuiHoveredFlags_AllowWhenBlockedByActiveItem),
-			value("AllowWhenOverlappedByItem", (int)ImGuiHoveredFlags_AllowWhenOverlappedByItem),
-			value("AllowWhenOverlappedByWindow", (int)ImGuiHoveredFlags_AllowWhenOverlappedByWindow),
-			value("AllowWhenDisabled", (int)ImGuiHoveredFlags_AllowWhenDisabled),
-			value("NoNavOverride", (int)ImGuiHoveredFlags_NoNavOverride),
-			value("AllowWhenOverlapped", (int)ImGuiHoveredFlags_AllowWhenOverlapped),
-			value("RectOnly", (int)ImGuiHoveredFlags_RectOnly),
-			value("RootAndChildWindows", (int)ImGuiHoveredFlags_RootAndChildWindows),
-			value("ForTooltip", (int)ImGuiHoveredFlags_ForTooltip),
-			value("Stationary", (int)ImGuiHoveredFlags_Stationary),
-			value("_DelayNone", (int)ImGuiHoveredFlags_DelayNone),
-			value("DelayShort", (int)ImGuiHoveredFlags_DelayShort),
-			value("DelayNormal", (int)ImGuiHoveredFlags_DelayNormal),
-			value("NoSharedDelay", (int)ImGuiHoveredFlags_NoSharedDelay)
-		],
-
 		class_<enum_exporter<ImGuiCol_>>("ImGuiCol")
 		.enum_("ImGuiCol")
 		[
@@ -895,19 +870,6 @@ void ScriptImGui::script_register(::lua_State* L)
 			value("RootAndChildWindows", (int)ImGuiFocusedFlags_RootAndChildWindows)
 		],
 
-		class_<enum_exporter<ImGuiComboFlags_>>("ImGuiComboFlags")
-		.enum_("ImGuiComboFlags")
-		[
-			value("PopupAlignLeft", (int)ImGuiComboFlags_PopupAlignLeft),
-			value("HeightSmall", (int)ImGuiComboFlags_HeightSmall),
-			value("HeightRegular", (int)ImGuiComboFlags_HeightRegular),
-			value("HeightLarge", (int)ImGuiComboFlags_HeightLarge),
-			value("HeightLargest", (int)ImGuiComboFlags_HeightLargest),
-			value("NoArrowButton", (int)ImGuiComboFlags_NoArrowButton),
-			value("NoPreview", (int)ImGuiComboFlags_NoPreview),
-			value("WidthFitPreview", (int)ImGuiComboFlags_WidthFitPreview)
-		],
-		
 		class_<enum_exporter<ImGuiHoveredFlags_>>("ImGuiHoveredFlags")
 		.enum_("ImGuiHoveredFlags")
 		[

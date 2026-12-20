@@ -34,6 +34,21 @@ static u32 relaxed_idle_index(u16 id, u32 count)
 	}
 }
 
+// coop: CAniVector::Load keeps only the motions the visual has, so A[i] of a missing one
+// (a shotgun's tri-state reload_1 / reload_2 on a visual with reload_0 only) read past the vector: a garbage MotionID that
+// faulted in PlayCycle (the stock catch(...) of CStalkerAnimationManager::update, 151 times) and then in the IK. A motion
+// that is not there is an invalid MotionID now; play_torso falls back to no_object_animation.
+IC MotionID motion_at(const ANIM_VECTOR& animations, u32 index)
+{
+	return index < animations.size() ? animations[index] : MotionID();
+}
+
+// The torso tables of a weapon's animation_slot (11 of them, weapon_names): an item's ltx may name any slot.
+IC bool torso_slot_known(const CStalkerAnimationData& data, const EBodyState& body_state, u32 slot)
+{
+	return u32(body_state) < data.m_part_animations.A.size() && slot < data.m_part_animations.A[body_state].m_torso.A.size();
+}
+
 MotionID CStalkerAnimationManager::aim_animation(const u32& slot, const xr_vector<CAniVector>& animation,
                                                  const u32& index) const
 {
@@ -119,6 +134,8 @@ MotionID CStalkerAnimationManager::unknown_object_animation(u32 slot, const EBod
 {
 	// animation shortcuts
 	typedef CStalkerAnimationState STATE;
+	if (!torso_slot_known(*m_data_storage, body_state, slot) || !torso_slot_known(*m_data_storage, eBodyStateStand, slot))
+		return (no_object_animation(body_state)); // coop: a motion the visual has not
 	const xr_vector<STATE>& part_animations = m_data_storage->m_part_animations.A;
 	const xr_vector<CAniVector>& animation = part_animations[body_state].m_torso.A[slot].A;
 	const xr_vector<CAniVector>& animation_stand = part_animations[eBodyStateStand].m_torso.A[slot].A;
@@ -267,6 +284,8 @@ MotionID CStalkerAnimationManager::missile_animation(u32 slot, const EBodyState&
 	//	if (body_state == eBodyStateCrouch)
 	//		slot						= 0;
 
+	if (!torso_slot_known(*m_data_storage, body_state, slot))
+		return (no_object_animation(body_state)); // coop: a motion the visual has not
 	const xr_vector<CAniVector>& animation = m_data_storage->m_part_animations.A[body_state].m_torso.A[slot].A;
 	//	const xr_vector<CAniVector>		&animation = m_data_storage->m_part_animations.A[eBodyStateStand].m_torso.A[slot].A;
 

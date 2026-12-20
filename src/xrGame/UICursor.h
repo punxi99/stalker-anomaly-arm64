@@ -26,6 +26,7 @@ public:
 	virtual void OnScreenResolutionChanged();
 
 	bool IsVisible() { return bVisible; }
-	void Show() { bVisible = true; OnVisibilityChanged(); }
-	void Hide() { bVisible = false; OnVisibilityChanged(); }
+	// coop: free cursor in windowed menus: both mirror bVisible into Device.m_ui_cursor_visible
+	void Show();
+	void Hide();
 };

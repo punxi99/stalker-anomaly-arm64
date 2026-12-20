@@ -429,6 +429,8 @@ private:
 	////////////////////////////////////////////////////
 	friend struct SWheel;
 	friend struct SDoor;
+	friend struct CoopCarDriver; // coop: a client's car driven without an Owner
+	friend struct CoopCarState; // coop: a car's state read on the decider, played on a copy
 
 	xr_map<u16, SWheel> m_wheels_map;
 	xr_vector<SWheelDrive> m_driving_wheels;
@@ -724,6 +726,7 @@ private:
 	virtual CScriptEntity* cast_script_entity() { return this; }
 	virtual IDamageSource* cast_IDamageSource() { return this; }
 	virtual CHolderCustom* cast_holder_custom() { return this; }
+	virtual CCar* cast_car() { return this; }
 
 private:
 	car_memory* m_memory;

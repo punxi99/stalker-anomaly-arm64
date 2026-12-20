@@ -9,6 +9,7 @@
 class CSoundRender_Emitter : public CSound_emitter
 {
 	float starting_delay;
+	float starting_offset = 0.f;
 public:
 	enum State
 	{
@@ -58,6 +59,12 @@ public:
 	int iPaused;
 	BOOL bMoved;
 	BOOL b2D;
+	// Anomaly Coop: sm_Mono3D (TZ R59). The target mixes this emitter's stereo source down to mono, so it can play positional.
+	// Set once, right after start (OpenAL keeps one format per buffer queue); the cursor, length and end of sound still count
+	// the source's own bytes.
+	bool bMono3D;
+	// Whether the sound follows its position: a mono source (stock), or a stereo one mixed down (sm_Mono3D).
+	bool positional_source();
 	bool bIntro;
 	BOOL bStopping;
 	BOOL bRewind;
@@ -126,6 +133,11 @@ public:
 	void pause(BOOL bVal, int id);
 
 	virtual u32 play_time();
+	virtual void set_start_position(float seconds) override
+	{
+		if (m_current_state == stStarting && _valid(seconds))
+			starting_offset = clampr(seconds, 0.f, _max(0.f, get_length_sec() - .001f));
+	}
 
 	CSoundRender_Emitter();
 	~CSoundRender_Emitter();

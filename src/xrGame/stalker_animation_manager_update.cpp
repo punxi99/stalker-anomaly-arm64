@@ -13,6 +13,17 @@
 #include "script_callback_ex.h"
 #include "profiler.h"
 #include "stalker_movement_manager_smart_cover.h"
+#include "Inventory.h"
+#include "Weapon.h"
+#include "stalker_animation_data.h"
+#include "coop/coop_remote.h"
+#include "coop/coop_ai.h" // coop: undrawn_tracks
+#include "ik_anim_state.h" // coop: checked_motion_def
+// b73 gets this via its MSVC PCH effect (pulled in after all engine headers there); the apple PCH
+// is narrower, so the inline body_state() definition must be visible here explicitly (Release
+// link: undefined symbol otherwise). Kept last: it dereferences CAI_Stalker and the movement
+// manager, so every forward declaration above must already be a complete type.
+#include "stalker_animation_manager_impl.h"
 
 void CStalkerAnimationManager::play_delayed_callbacks()
 {
@@ -50,7 +61,8 @@ IC bool CStalkerAnimationManager::need_update() const
 
 IC void CStalkerAnimationManager::update_tracks()
 {
-	if (!need_update())
+	// coop: stock is need_update() alone; a map server, which draws nothing, advances them every frame (undrawn_tracks)
+	if (!coop::npc_ai::undrawn_tracks(need_update()))
 		return;
 
 	m_skeleton_animated->UpdateTracks();
@@ -164,7 +176,8 @@ bool CStalkerAnimationManager::play_global()
 {
 	bool animation_movement_controller = false;
 	const MotionID& global_animation = assign_global_animation(animation_movement_controller);
-	if (!global_animation)
+	// coop: a global motion that names no def of this visual is no global motion
+	if (!global_animation || !checked_motion_def(m_skeleton_animated, global_animation))
 	{
 		clear_unsafe_callbacks();
 		global().reset();
@@ -184,7 +197,56 @@ IC void CStalkerAnimationManager::play_head()
 
 IC void CStalkerAnimationManager::play_torso()
 {
-	torso().animation(assign_torso_animation());
+	// coop: a torso motion the visual has not (a shotgun's tri-state reload_1 / reload_2, an empty table) comes as an
+	// invalid or garbage MotionID and faults in PlayCycle; the stock catch(...) reset the pairs every frame and the IK met
+	// the freed blends. Such a motion is replaced with the one the stalker plays with nothing in hands; a visual without
+	// even that keeps its torso still this frame.
+	MotionID animation = assign_torso_animation();
+	if (!checked_motion_def(m_skeleton_animated, animation))
+	{
+		string128 motion;
+		if (animation.valid())
+			xr_sprintf(motion, "MotionID %u:%u", u32(animation.slot), u32(animation.idx));
+		else
+			xr_strcpy(motion, "name unavailable");
+
+		// The selection has already discarded the name. A non-panic reload has a known naming scheme and stage.
+		CWeapon* weapon = object().inventory().ActiveItem() ? m_weapon : nullptr;
+		if (!animation.valid() && m_skeleton_animated && weapon && weapon->GetState() == CWeapon::eReload &&
+			object().movement().mental_state() != MonsterSpace::eMentalStatePanic &&
+			!object().CObjectHandler::weapon_strapped(weapon))
+		{
+			const u32 state = u32(body_state());
+			const u32 slot = weapon->animation_slot();
+			const u32 stage = u32(weapon->GetReloadState());
+			const auto& states = m_data_storage->m_part_animations.A;
+			if (state < states.size() && slot < states[state].m_torso.A.size() && stage <= CWeapon::eSubstateReloadEnd)
+			{
+				string128 candidate;
+				xr_sprintf(candidate, "%storso_%sreload_%u", state_names[state], weapon_names[slot], stage);
+				if (!m_skeleton_animated->ID_Cycle_Safe(candidate) && !m_skeleton_animated->ID_FX_Safe(candidate))
+					xr_strcpy(motion, candidate);
+			}
+		}
+
+		const shared_str& visual = object().cNameVisual();
+		if (m_missing_torso_visual != visual || xr_strcmp(m_missing_torso_motion, motion))
+		{
+			m_missing_torso_visual = visual;
+			xr_strcpy(m_missing_torso_motion, motion);
+			static xr_set<std::pair<shared_str, shared_str>> reported;
+			if (reported.emplace(visual, motion).second)
+				Msg("[coop] stalker [%s] visual [%s]: torso motion [%s] is missing", object().cName().c_str(),
+				    visual.c_str(), motion);
+		}
+		animation = no_object_animation(body_state());
+		if (!checked_motion_def(m_skeleton_animated, animation))
+		{
+			torso().reset();
+			return;
+		}
+	}
+	torso().animation(animation);
 	torso().play(m_skeleton_animated, torso_play_callback, false, false);
 }
 
@@ -244,6 +306,7 @@ void CStalkerAnimationManager::update_impl()
 
 void CStalkerAnimationManager::update()
 {
+	if (coop::remote::is_remote_creature(m_object)) return; // coop: puppets play host motions
 	START_PROFILE("stalker/client_update/animations")
 		try
 		{

@@ -14,6 +14,8 @@
 
 #include "mp_logging.h"
 #include "xr_collide_form.h"
+#include "sheduler_viewers.h" // Anomaly Coop
+#include "../xrCoop/coop_viewers.h" // Anomaly Coop
 
 #pragma warning(push)
 #pragma warning(disable:4995)
@@ -205,6 +207,7 @@ CObject::CObject() :
 	setID((u16)-1);
 
 	Parent = NULL;
+	m_ForceDestroy = false;
 
 	NameObject = NULL;
 	NameSection = NULL;
@@ -394,6 +397,13 @@ void CObject::UpdateCL()
 	}
 }
 
+// Anomaly Coop: stock is the distance to the camera / 200. In a co-op session the host also looks at the characters of the
+// other players (sheduler_viewers.h, rule in xrCoop/coop_viewers.h): without them the answer is the stock one bit for bit.
+float CObject::shedule_Scale()
+{
+	return coop::viewers::shedule_scale(shedule_viewers::nearest_distance(Position()));
+}
+
 void CObject::shedule_Update(u32 T)
 {
 	// consistency check
@@ -533,4 +543,10 @@ Fvector CObject::get_last_local_point_on_mesh(Fvector const& local_point, u16 co
 	mE.transform_tiny(result, local_point);
 
 	return result;
+}
+
+void CObject::OnChangeVisual()
+{
+    if (g_pGameLevel)
+        g_pGameLevel->Objects.relcase_visual_invoke(this);
 }

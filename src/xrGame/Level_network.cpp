@@ -19,6 +19,13 @@
 #include "UI/UIGameTutorial.h"
 #include "ui/UIPdaWnd.h"
 #include "../xrNetServer/NET_AuthCheck.h"
+#include "coop/coop_events.h"
+#include "coop/coop_join.h" // coop: world_is_mirror
+#include "coop/coop_manager.h"
+#include "coop/coop_autosave.h"
+#include "coop/coop_game_settings.h"
+#include "UICursor.h"
+#include "xrCoop/coop_ui_rules.h"
 
 #include "../xrphysics/physicscommon.h"
 extern ENGINE_API bool g_dedicated_server;
@@ -121,12 +128,19 @@ extern CUISequencer* g_tutorial2;
 void CLevel::net_Stop()
 {
 	Msg("- Disconnect");
+	coop::on_blocking_work(); // coop: tearing the level down blocks the frame, keep the session link alive
+	coop::autosave::host_on_level_exit(); // coop: the host's last world save, while the level and ALife still run
+	coop::game::on_level_exit(); // coop: machine console values back
 
 	if (CurrentGameUI())
 	{
 		CurrentGameUI()->HideShownDialogs();
 		CurrentGameUI()->GetPdaMenu().Reset();
 	}
+	// coop: a PDA or a script's window open at the go dies with the level without closing, and its cursor would stay over
+	// the next level, a free system cursor with it (a group moves whatever a player has open)
+	if (!coop::ui_rules::cursor_outlives_level(MainMenu()->IsActive()))
+		GetUICursor().Hide();
 
 	if (g_tutorial && !g_tutorial->Persistent())
 		g_tutorial->Stop();
@@ -224,7 +238,11 @@ void CLevel::ClientSend()
 	while (1)
 	{
 		P.w_begin(M_UPDATE);
-		start = Objects.net_Export(&P, start, max_objects_size);
+		// coop: on a mirror an object that does not speak for its id (another object is the level's one for it, or the
+		// entity there is of another kind) writes no update: its server would read the chunk in the entity's format
+		// (xrServer::Process_update)
+		start = Objects.net_Export(&P, start, max_objects_size,
+		    coop::join::world_is_mirror() ? &coop::events::client_export_allowed : nullptr);
 
 		if (P.B.count > 2)
 		{
@@ -294,6 +312,7 @@ extern BOOL g_SV_Disable_Auth_Check;
 void CLevel::Send(NET_Packet& P, u32 dwFlags, u32 dwTimeout)
 {
 	if (IsDemoPlayStarted() || IsDemoPlayFinished()) return;
+	if (coop::events::client_filter(P)) return; // coop: on a client world changes go through the host
 	// optimize the case when server located in our memory
 	if (psNET_direct_connect)
 	{
@@ -533,7 +552,10 @@ void CLevel::ClearAllObjects()
 
 	bool ParentFound = true;
 
-	while (ParentFound)
+	// coop: the lock holds the queue alone. ProcessGameEvents takes it itself and an SRW lock is no recursive one: a client that lost
+	// its session while its world loaded stood here for good. And a rejection may not arrive (a coop event filter): the passes end.
+	u32 passes = 0;
+	while (ParentFound && passes++ < 32)
 	{
 		ParentFound = false;
         xrSRWLockGuard g(prefetch_lock);
@@ -563,7 +585,7 @@ void CLevel::ClearAllObjects()
 
 	CLObjNum = Level().Objects.o_count();
 
-    xrSRWLockGuard g(prefetch_lock);
+	const bool gave_up = ParentFound; // coop: the passes above gave up with parents left: no fatal then
 	for (u32 i = 0; i < CLObjNum; i++)
 	{
 		CObject* pObj = Level().Objects.o_get_by_iterator(i);

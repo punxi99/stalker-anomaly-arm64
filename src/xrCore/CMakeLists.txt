@@ -3,6 +3,11 @@
 
 set(XR_SRC_DIR "${PROJECT_SOURCE_DIR}/src")
 
+# RayLink game-layer additions (M3-B, groups R4/R6/R5 of docs/m0-diff-map.md). The RayLink utils ride the
+# RAYLINK_GAME flag (the network core has RAYLINK_COOP); OFF keeps the single-player build byte-identical.
+# Since M3-E the Core.ParamsData hook has merged and xrParams.cpp compiles (it was staged per M3-B).
+option(RAYLINK_GAME "Build the RayLink game-layer additions (xrCore/xrEngine R4/R5/R6 files)" OFF)
+
 set(XRCORE_SOURCES
     _compressed_normal.cpp
     _math.cpp
@@ -65,6 +70,21 @@ set(XRCORE_SOURCES
     Platform/xrMemory_apple.cpp
     Platform/xrCore_defaults_apple.cpp
 )
+# R6: RayLink core utils. The Core.ParamsData hook merged (M3-E: xrCore.h member + xr_bitsetflags +
+# the xrParams::LoadParams call in xrCore.cpp), so xrParams.cpp compiles and is no longer staged.
+# xrParams.cpp is NOT behind the RAYLINK_GAME flag: the Core.ParamsData hooks in xrCore.h are always
+# compiled (M3-E) and reference the xrParams definitions (review: OFF-сборка самодостаточна).
+list(APPEND XRCORE_SOURCES
+    xrParams.cpp
+)
+if(RAYLINK_GAME)
+    # The rest of R6 (DateTime.cpp) gates with the coop game layer. The R4 version headers
+    # (raylink_version.h, raylink_build.h) are header-only and reach their consumers through
+    # include paths, no source list changes.
+    list(APPEND XRCORE_SOURCES
+        DateTime.cpp
+    )
+endif()
 if(ANOMALY_WEB)
     # WebAssembly: PlatformApple.cpp and xrDebug_posix.cpp are POSIX apart from the Apple calls the web files below replace;
     # xrMemory_apple.cpp is Apple's realloc front end, xrCore_defaults_apple.cpp is shared. docs/web-port/WASM-BUILD.md

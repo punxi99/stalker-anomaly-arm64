@@ -7,6 +7,7 @@
 #include "../anim_triple.h"
 #include "../../../../xrServerEntities/script_export_space.h"
 #include "bloodsucker_alien.h"
+#include "xrCoop/coop_monster_fx_rules.h"
 
 
 class CAI_Bloodsucker : public CBaseMonster,
@@ -45,6 +46,18 @@ public:
 	// Utils
 	//--------------------------------------------------------------------
 	void move_actor_cam(float angle);
+
+	// coop: the host's vampire grip on this machine's actor (phase 0 grabs, 1 lets go)
+	void coop_vampire(u8 phase);
+	void coop_vampire_release();
+	virtual void net_Destroy();
+
+private:
+	coop::monster_fx::ActorHold m_coop_vampire; // client: a host grip holds our actor
+	bool m_coop_vampire_effector = false;
+	void coop_vampire_update();
+
+public:
 	bool is_collision_off();
 	void set_collision_off(bool b_collision);
 

@@ -23,6 +23,9 @@
 #include "../../game_object_space.h"
 #include "trader_animation.h"
 #include "../../../xrServerEntities/clsid_game.h"
+#include "../../coop/coop_trade.h"
+#include "../../coop/coop_remote.h"
+#include "xrCoop/coop_container_rules.h"
 
 CAI_Trader::CAI_Trader()
 {
@@ -183,7 +186,7 @@ void CAI_Trader::OnEvent(NET_Packet& P, u16 type)
 			Obj->H_SetParent(this);
 			inventory().Take(smart_cast<CGameObject*>(Obj), false, false);
 		}
-		else
+		else if (coop::trade::trader_local_logic()) // coop: a client mirrors the host, never rejects
 		{
 			NET_Packet P;
 			u_EventGen(P, GE_OWNERSHIP_REJECT, ID());
@@ -199,6 +202,16 @@ void CAI_Trader::OnEvent(NET_Packet& P, u16 type)
 			bool just_before_destroy = !P.r_eof() && P.r_u8();
 			bool dont_create_shell = (type == GE_TRADE_SELL) || just_before_destroy;
 
+			// coop: drop only a found item this trader's inventory lists. On a co-op
+			// client "taken out" may come for an item that is no game object here (stock read a null item, at net_Stop too),
+			// and DropItem of another inventory's item would wipe that inventory's pointer and take it off its real holder
+			CInventoryItem* item = Obj ? smart_cast<CInventoryItem*>(Obj) : nullptr;
+			if (!coop::container::reject_applies(Obj != nullptr, item && item->m_pInventory == &inventory()))
+			{
+				Msg("[coop] trader %u [%s]: item %u taken out, but %s", u32(ID()), cName().c_str(), u32(id),
+				    Obj ? "its inventory does not list it" : "it is no game object here");
+				break;
+			}
 			Obj->SetTmpPreDestroy(just_before_destroy);
 			inventory().DropItem(smart_cast<CGameObject*>(Obj), just_before_destroy, dont_create_shell);
 			//if(inventory().DropItem(smart_cast<CGameObject*>(Obj), just_before_destroy)) 
@@ -214,6 +227,7 @@ void CAI_Trader::feel_touch_new(CObject* O)
 {
 	if (!g_Alive()) return;
 	if (Remote()) return;
+	if (!coop::trade::trader_local_logic()) return; // coop: the host's trader picks items up
 
 	// Now, test for game specific logical objects to minimize traffic
 	CInventoryItem* I = smart_cast<CInventoryItem*>(O);
@@ -232,6 +246,7 @@ void CAI_Trader::DropItemSendMessage(CObject* O)
 {
 	if (!O || !O->H_Parent() || (this != O->H_Parent()))
 		return;
+	if (!coop::trade::trader_local_logic()) return; // coop: the host's trader drops items
 
 	Msg("Dropping item!");
 	// We doesn't have similar weapon - pick up it
@@ -246,6 +261,7 @@ void CAI_Trader::shedule_Update(u32 dt)
 	inherited::shedule_Update(dt);
 	UpdateInventoryOwner(dt);
 
+	if (coop::remote::is_remote_creature(this)) return; // coop: host-driven puppet
 	if (GetScriptControl()) ProcessScripts();
 	else Think();
 }
@@ -290,6 +306,7 @@ void CAI_Trader::UpdateCL()
 	sound().update(Device.fTimeDelta);
 
 
+	if (coop::remote::update_cl(this)) return; // coop: host-driven puppet
 	if (!GetScriptControl() && !bfScriptAnimation())
 		animation().update_frame();
 }

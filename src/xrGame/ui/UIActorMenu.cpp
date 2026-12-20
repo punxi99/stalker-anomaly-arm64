@@ -40,6 +40,7 @@
 #include "UIPropertiesBox.h"
 #include "UIMainIngameWnd.h"
 #include "../Trade.h"
+#include "../coop/coop_trade.h"
 
 void CUIActorMenu::SetActor(CInventoryOwner* io)
 {
@@ -180,6 +181,7 @@ void CUIActorMenu::SendMessage(CUIWindow* pWnd, s16 msg, void* pData)
 
 void CUIActorMenu::Show(bool status)
 {
+	coop::trade::on_actor_menu_shown(*this, status); // coop: shared container / trader window open-close
 	inherited::Show(status);
 	if (status)
 	{
@@ -207,6 +209,8 @@ void CUIActorMenu::Draw()
 
 void CUIActorMenu::Update()
 {
+	if (coop::trade::refresh_actor_menu(*this)) // coop: content changed elsewhere, lists rebuilt
+		UpdateItemsPlace();
 	{
 		// all mode
 		m_last_time = Device.dwTimeGlobal;
@@ -276,7 +280,8 @@ void CUIActorMenu::CheckDistance()
 	if (pPartnerGO)
 	{
 		if ((pActorGO->Position().distance_to(pPartnerGO->Position()) > 3.0f) &&
-			!m_pPartnerInvOwner->NeedOsoznanieMode())
+			!m_pPartnerInvOwner->NeedOsoznanieMode() &&
+			!coop::trade::keeps_trade_window(m_pPartnerInvOwner)) // coop: a trading computer's permit
 		{
 			g_btnHint->Discard();
 			HideDialog();

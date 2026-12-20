@@ -19,6 +19,7 @@
 #include "../../xrEngine/cameraBase.h"
 #include "UIXmlInit.h"
 #include "UI3tButton.h"
+#include "../coop/coop_dialog.h"
 
 CUITalkWnd::CUITalkWnd()
 {
@@ -202,6 +203,11 @@ void UpdateCameraDirection(CGameObject* pTo)
 
 void CUITalkWnd::Update()
 {
+	if (coop::dialog::talk_window_refused()) // coop: talk lock not granted, the window does not open
+	{
+		HideDialog();
+		return;
+	}
 	//остановить разговор, если нужно
 	if (g_actor && m_pActor && !m_pActor->IsTalking())
 	{
@@ -244,10 +250,16 @@ void CUITalkWnd::Show(bool status)
 	inherited::Show(status);
 	if (status)
 	{
+		if (!coop::dialog::on_talk_window_open(Actor() ? Actor()->GetTalkPartner() : NULL, b_disable_break)) // coop: talk lock
+		{
+			UITalkDialogWnd->Hide(); // coop: hides itself on the next Update
+			return;
+		}
 		InitTalkDialog();
 	}
 	else
 	{
+		coop::dialog::on_talk_window_closed(); // coop: release the talk lock
 		StopSnd();
 		UITalkDialogWnd->Hide();
 
@@ -367,6 +379,8 @@ void CUITalkWnd::SwitchToUpgrade()
 
 bool CUITalkWnd::OnKeyboardAction(int dik, EUIMessages keyboard_action)
 {
+	if (coop::dialog::talk_window_refused()) // coop: not initialized, closes on the next Update
+		return true;
 	if (keyboard_action == WINDOW_KEY_PRESSED)
 	{
 		if (is_binded(kUSE, dik) || is_binded(kQUIT, dik))

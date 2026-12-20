@@ -28,6 +28,15 @@ anomaly_module_begin(xrGame "game logic")
 option(ANOMALY_XRGAME_PCH "Precompile xrGame/stdafx.h for the xrGame shard targets (-DANOMALY_XRGAME_PCH=OFF for the syntax probe)" ON)
 option(ANOMALY_XRGAME_MULTIPLAYER "Compile the multiplayer / GameSpy / anti-cheat sources (the mp-stub shard) instead of its stubs" OFF)
 
+# RayLink: the id a co-op Hello answers with (Manager::build_id in xrGame/coop/coop_manager.cpp). Empty (default)
+# keeps b73's formula: engine version, protocol, the module's __DATE__ __TIME__ - so two builds of the same sources
+# differ, and a host refuses a build mismatch before it compares content. A build that must connect to a REAL
+# Windows b73 host is given the id that host answers with, computed on the b73 build machine from the same formula:
+#     -DRAYLINK_BUILD_ID="RayLink Engine b73 p37 <Mon dd yyyy> <hh:mm:ss>"
+# (the exact string is in that host's log at "[coop] ... build ..." / its build-mismatch refusal, which shows both ids).
+set(RAYLINK_BUILD_ID "" CACHE STRING
+    "Fixed co-op Hello build id (empty: engine version + protocol + the module's compile date and time, as b73)")
+
 set(XRGAME_SHARD_DIR "${CMAKE_CURRENT_LIST_DIR}/xrgame_shards")
 set(XRGAME_SHARDS
     ai-monsters-a ai-monsters-b ai-core nav-alife script-entities ui objects-items objects-world core-physics mp-stub)
@@ -153,7 +162,14 @@ foreach(shard IN LISTS XRGAME_SHARDS)
         # see anomaly_add_module(): "stdafx.h" must find xrGame's, not xrCore's
         target_compile_options(${tgt} PRIVATE "SHELL:-iquote \"${dir}\"")
     endforeach()
-    target_compile_definitions(${tgt} PRIVATE XRGAME_EXPORTS)
+    target_compile_definitions(${tgt} PRIVATE XRGAME_EXPORTS
+        # coop call sites in always-compiled stock files (GamePersistent.cpp coop::on_frame(),
+        # script_engine_export.cpp coop_script_registrator) compile against this; with COOP=OFF
+        # the calls are compiled out (review FIX: OFF-сборка самодостаточна).
+        $<$<BOOL:${RAYLINK_COOP}>:RAYLINK_COOP>)
+    if(RAYLINK_BUILD_ID)
+        target_compile_definitions(${tgt} PRIVATE "RAYLINK_BUILD_ID=\"${RAYLINK_BUILD_ID}\"")
+    endif()
     if(NOT ANOMALY_XRGAME_MULTIPLAYER)
         # single-player code that names a multiplayer class guards that code with this (see XRGAME-SHARDS.md)
         target_compile_definitions(${tgt} PRIVATE XRGAME_NO_MULTIPLAYER)
@@ -177,6 +193,50 @@ foreach(shard IN LISTS XRGAME_SHARDS)
     list(APPEND xrgame_objects "$<TARGET_OBJECTS:${tgt}>")
     list(APPEND xrgame_shard_targets ${tgt})
 endforeach()
+
+# RayLink coop game layer (engine-b73 src/xrGame/coop, the R2 group of docs/m0-diff-map.md, GAME-01/02): the game-side
+# half of the coop port, the consumer of the xrCoop network core (the same RAYLINK_COOP option, root CMakeLists.txt).
+# Its own library, not a shard: the shard lists follow the Windows xrGame.vcxproj, and these 97 sources are not in it.
+# No PCH of its own (the coop sources include stdafx.h like every shard source, but the copy-thread and the spawn
+# helpers compile fine without the precompiled form).
+if(RAYLINK_COOP)
+    file(GLOB_RECURSE xrgame_coop_sources "${ANOMALY_SRC_DIR}/xrGame/coop/*.cpp")
+    list(SORT xrgame_coop_sources)
+    if(CMAKE_GENERATOR STREQUAL "Xcode")
+        add_library(xrGame_coop STATIC ${xrgame_coop_sources})
+    else()
+        add_library(xrGame_coop OBJECT ${xrgame_coop_sources})
+    endif()
+    add_library(Anomaly::xrGame_coop ALIAS xrGame_coop)
+    set_target_properties(xrGame_coop PROPERTIES FOLDER "xrGame")
+    target_link_libraries(xrGame_coop PUBLIC Anomaly::EngineConfig)
+    if(TARGET xrCoop_core)
+        target_link_libraries(xrGame_coop PUBLIC xrCoop_core) # "xrCoop/..." headers: the core's public include dir
+    else()
+        target_include_directories(xrGame_coop PRIVATE "${ANOMALY_SRC_DIR}/xrCoop")
+    endif()
+    foreach(dep IN LISTS xrgame_link_targets)
+        target_link_libraries(xrGame_coop PUBLIC "$<TARGET_NAME_IF_EXISTS:${dep}>")
+    endforeach()
+    target_include_directories(xrGame_coop PRIVATE ${xrgame_include_dirs})
+    foreach(dir IN LISTS xrgame_include_dirs)
+        target_compile_options(xrGame_coop PRIVATE "SHELL:-iquote \"${dir}\"")
+    endforeach()
+    target_compile_definitions(xrGame_coop PRIVATE XRGAME_EXPORTS)
+    # R3 (Apple-адаптация): StdAfx.h подключает Actor.h и xrServer_Objects_ALife_Monsters.h только в этой цели —
+    # замена PCH-эффекта b73 (см. комментарий в StdAfx.h)
+    target_compile_definitions(xrGame_coop PRIVATE RAYLINK_XRGAME_COOP)
+    if(RAYLINK_BUILD_ID)
+        target_compile_definitions(xrGame_coop PRIVATE "RAYLINK_BUILD_ID=\"${RAYLINK_BUILD_ID}\"")
+    endif()
+    if(NOT ANOMALY_XRGAME_MULTIPLAYER)
+        target_compile_definitions(xrGame_coop PRIVATE XRGAME_NO_MULTIPLAYER)
+    endif()
+    target_compile_options(xrGame_coop PRIVATE ${xrgame_compile_options})
+    list(APPEND xrgame_objects "$<TARGET_OBJECTS:xrGame_coop>")
+    list(APPEND xrgame_shard_targets xrGame_coop)
+endif()
+
 add_custom_target(xrGame_shards DEPENDS ${xrgame_shard_targets})
 set_target_properties(xrGame_shards PROPERTIES FOLDER "xrGame")
 

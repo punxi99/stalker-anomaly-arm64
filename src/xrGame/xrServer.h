@@ -14,6 +14,7 @@
 #include "secure_messaging.h"
 #include "xrServer_updates_compressor.h"
 #include "xrClientsPool.h"
+#include "xrCoop/coop_mode.h" // coop: the session's mode gives the new ids (PerformIDgen) and the coop sources get mode() here
 
 #ifdef DEBUG
 //. #define SLOW_VERIFY_ENTITIES
@@ -86,7 +87,7 @@ namespace file_transfer
 class clientdata_proxy;
 class server_info_uploader;
 
-class xrServer : public IPureServer
+class xrServer : public IPureServer, private coop::StockIds // coop: the stock id generator as the mode takes from it
 {
 private:
 	xrS_entities entities;
@@ -156,6 +157,8 @@ private:
 
 private:
 	id_generator_type m_tID_Generator;
+	// coop: coop::StockIds, the stock PerformIDgen: one id of the generator per call (the id asked, or any free one for 0xffff)
+	u16 take(u16 id) override { return m_tID_Generator.tfGetID(id); }
 	secure_messaging::seed_generator m_seed_generator;
 
 protected:
@@ -176,12 +179,29 @@ public:
 
 	IC u16 PerformIDgen(u16 ID)
 	{
-		return (m_tID_Generator.tfGetID(ID));
+		return coop::mode().new_id(ID, *this); // coop: the session's mode gives a new id (a map server: of its own pool)
 	}
+
+	// coop: may a create start here (a script create before its stock code, a new entity of a spawn packet)? The session's mode
+	// answers (xrCoop/coop_mode.h Mode::may_create); false: the caller refuses it with the stock "nothing" (nil to Lua, NULL from
+	// Process_spawn).
+	bool CoopMayCreate(const char* what) { return coop::mode().may_create(what); }
 
 	IC void FreeID(u16 ID, u32 time)
 	{
 		return (m_tID_Generator.vfFreeID(ID, time));
+	}
+
+	// coop: PerformIDgen(ID) would take the id (it is in the generator's free list) instead of asserting
+	// "Requesting ID has already been used!"; how many blocks still have a free id (PerformIDgen(0xffff) asserts at 0).
+	IC bool IsFreeID(u16 ID) const
+	{
+		return m_tID_Generator.is_free(ID);
+	}
+
+	IC u32 AvailableIDBlocks() const
+	{
+		return m_tID_Generator.available();
 	}
 
 	void Perform_connect_spawn(CSE_Abstract* E, xrClientData* to, NET_Packet& P);

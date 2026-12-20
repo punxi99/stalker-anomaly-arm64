@@ -267,8 +267,12 @@ void CAI_Stalker::select_items()
 
 void CAI_Stalker::update_sell_info()
 {
-	//	if (m_sell_info_actuality)
-	//		return;
+	// coop: built once per frame while nothing is taken or dropped (OnItemTake / OnItemDrop clear the flag).
+	// CInventory::AddAvailableItems asks can_sell for every item of a stalker trader, and a full rebuild per item made
+	// every fill of the engine trade window O(n^2): the window a co-op client always trades in (a mod's Lua window may
+	// never call this), a visible hitch on a large trader's stock.
+	if (m_sell_info_actuality && m_sell_info_frame == Device.dwFrame)
+		return;
 
 	m_sell_info_actuality = true;
 	m_temp_items.clear();
@@ -295,7 +299,15 @@ bool CAI_Stalker::can_sell(CInventoryItem* item)
 
 	update_sell_info();
 	xr_vector<CTradeItem>::const_iterator I = std::find(m_temp_items.begin(), m_temp_items.end(), item->object().ID());
-	VERIFY(I != m_temp_items.end());
+	if (I == m_temp_items.end())
+	{
+		// coop: not in this frame's list (taken before OnItemTake ran): build it again; still missing - not ours
+		m_sell_info_actuality = false;
+		update_sell_info();
+		I = std::find(m_temp_items.begin(), m_temp_items.end(), item->object().ID());
+		if (I == m_temp_items.end())
+			return (false);
+	}
 	return ((*I).m_new_owner_id != ID());
 }
 

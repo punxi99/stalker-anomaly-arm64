@@ -7,6 +7,9 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "coop/coop_alife.h"
+#include "coop/coop_squad_members.h"
+#include "coop/coop_spawn_commit.h" // coop: a squad switches as one unit
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "ai_space.h"
 #include "alife_simulator.h"
@@ -134,6 +137,7 @@ void CSE_ALifeOnlineOfflineGroup::register_member(ALife::_OBJECT_ID member_id)
 	VERIFY((monster->m_group_id == 0xffff) || (monster->m_group_id == ID));
 	monster->m_group_id = ID;
 	m_members.insert(std::make_pair(member_id, monster));
+	coop::squad::member_up(ID, member_id, true); // coop: Joined, to the world of a map server
 
 	if (!empty)
 		return;
@@ -149,6 +153,21 @@ void CSE_ALifeOnlineOfflineGroup::register_member(ALife::_OBJECT_ID member_id)
 
 void CSE_ALifeOnlineOfflineGroup::unregister_member(ALife::_OBJECT_ID member_id)
 {
+	// coop: an id read from a packet (STATE_Read) and never bound to its object (on_after_game_load did
+	// not run: a squad mirrored on a coop client, a temporary entity) has no member state to restore, only the id
+	// to forget. Without this the destructor writes through the null pointer (AV at unload / release).
+	{
+		MEMBERS::iterator U = m_members.find(member_id);
+		if (U != m_members.end() && !(*U).second)
+		{
+			m_members.erase(U);
+			if (m_members.empty())
+				m_flags.set(flUsedAI_Locations,FALSE);
+			coop::squad::member_up(ID, member_id, false); // coop: Left (a held squad's member whose packet had not come yet)
+			return;
+		}
+	}
+
 	CALifeGraphRegistry& graph = alife().graph();
 	//	CALifeLevelRegistry			&level = graph.level();
 
@@ -165,6 +184,7 @@ void CSE_ALifeOnlineOfflineGroup::unregister_member(ALife::_OBJECT_ID member_id)
 	{
 		m_flags.set(flUsedAI_Locations,FALSE);
 	}
+	coop::squad::member_up(ID, member_id, false); // coop: Left, to the world of a map server
 }
 
 CSE_ALifeOnlineOfflineGroup::MEMBER* CSE_ALifeOnlineOfflineGroup::member(ALife::_OBJECT_ID member_id, bool no_assert)
@@ -203,6 +223,17 @@ void CSE_ALifeOnlineOfflineGroup::try_switch_online()
 	if (m_members.empty())
 		return;
 
+	// coop: on a client the host decides what is online
+	const coop::SwitchVote vote = coop::client_switch_vote(ID);
+	if (vote != coop::SwitchVote::Default)
+	{
+		if (vote == coop::SwitchVote::Online)
+			alife().switch_online(this);
+		else
+			on_failed_switch_online();
+		return;
+	}
+
 	if (!can_switch_online())
 		return;
 
@@ -215,6 +246,8 @@ void CSE_ALifeOnlineOfflineGroup::try_switch_online()
 	MEMBERS::iterator E = m_members.end();
 	for (; I != E; ++I)
 	{
+		if (!(*I).second)
+			return; // coop: coop_bind_members, its packet is on the way
 		VERIFY3((*I).second->g_Alive(), "Incorrect situation : some of the OnlineOffline group members is dead",
 		        (*I).second->name_replace());
 		VERIFY3((*I).second->can_switch_online(),
@@ -223,7 +256,7 @@ void CSE_ALifeOnlineOfflineGroup::try_switch_online()
 		VERIFY3((*I).second->can_switch_offline(),
 		        "Incorrect situation : some of the OnlineOffline group members cannot be switched online due to their personal properties",
 		        (*I).second->name_replace());
-		if (alife().graph().actor()->o_Position.distance_to((*I).second->o_Position) > alife().online_distance())
+		if (coop::observer_distance((*I).second->o_Position) > alife().online_distance()) // coop: the distance to the nearest player
 		{
 			continue;
 		}
@@ -237,6 +270,15 @@ void CSE_ALifeOnlineOfflineGroup::try_switch_offline()
 {
 	if (m_members.empty())
 		return;
+
+	// coop: on a client the host decides what is online
+	const coop::SwitchVote vote = coop::client_switch_vote(ID);
+	if (vote != coop::SwitchVote::Default)
+	{
+		if (vote == coop::SwitchVote::Offline)
+			alife().switch_offline(this);
+		return;
+	}
 
 	if (!can_switch_offline())
 		return;
@@ -260,7 +302,7 @@ void CSE_ALifeOnlineOfflineGroup::try_switch_offline()
 		        "Incorrect situation : some of the OnlineOffline group members cannot be switched online due to their personal properties",
 		        (*I).second->name_replace());
 
-		if (alife().graph().actor()->o_Position.distance_to((*I).second->o_Position) <= alife().offline_distance())
+		if (coop::observer_distance((*I).second->o_Position) <= alife().offline_distance()) // coop: the distance to the nearest player
 			return;
 	}
 
@@ -270,6 +312,7 @@ void CSE_ALifeOnlineOfflineGroup::try_switch_offline()
 void CSE_ALifeOnlineOfflineGroup::switch_online()
 {
 	R_ASSERT(!m_bOnline);
+	coop::spawn_commit::SwitchScope spawn_commit(this); // coop: seal the squad only after all members were submitted
 	m_bOnline = true;
 
 	MEMBERS::iterator I = m_members.begin();
@@ -352,6 +395,7 @@ void CSE_ALifeOnlineOfflineGroup::on_after_game_load()
 
 	m_members.clear();
 
+	const coop::squad::MemberQuiet quiet; // coop: a load binds the members of the save again, nobody joined
 	for (i = temp; i != e; ++i)
 		register_member(*i);
 }
@@ -380,7 +424,8 @@ void CSE_ALifeOnlineOfflineGroup::clear_location_types()
 	MEMBERS::iterator E = m_members.end();
 	for (; I != E; ++I)
 	{
-		(*I).second->m_tpaTerrain.clear();
+		if ((*I).second) // coop: coop_bind_members, its packet is on the way
+			(*I).second->m_tpaTerrain.clear();
 	}
 }
 

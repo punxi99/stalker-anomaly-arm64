@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "xrServer.h"
 #include "xrserver_objects.h"
+#include "coop/coop_spawn_commit.h" // coop: only the local packet carries the spawn attempt
 
 #ifdef DEBUG
 #	include "xrserver_objects_alife_items.h"
@@ -61,6 +62,16 @@ CSE_Abstract* xrServer::Process_spawn(NET_Packet& P, ClientID sender, BOOL bSpaw
 			F_entity_Destroy(E);
 			return NULL;
 		}
+	}
+
+	// coop: a new entity takes its ids below (its own when it has none, a phantom's): a map server with no id left in its
+	// pool refuses it here under coop_writer_gate = enforce, before any id is taken, with the stock "not created" (as for a missing
+	// parent above); an existing entity (tpExistedEntity: a switch online) keeps the id it has
+	const bool coop_takes_ids = E->ID == 0xffff || (E->RespawnTime && 0xffff == E->ID_Phantom) || E->s_flags.is(M_SPAWN_OBJECT_PHANTOM);
+	if (!tpExistedEntity && coop_takes_ids && !CoopMayCreate("a spawn packet"))
+	{
+		F_entity_Destroy(E);
+		return NULL;
 	}
 
 	// check if we can assign entity to some client
@@ -149,7 +160,7 @@ CSE_Abstract* xrServer::Process_spawn(NET_Packet& P, ClientID sender, BOOL bSpaw
 		E->Spawn_Write(Packet,TRUE);
 		if (E->s_flags.is(M_SPAWN_UPDATE))
 			E->UPDATE_Write(Packet);
-		SendTo(CL->ID, Packet, net_flags(TRUE,TRUE));
+		if (coop::spawn_commit::stamp_local_spawn(Packet, E, CL == GetServerClient() || psNET_direct_connect)) SendTo(CL->ID, Packet, net_flags(TRUE,TRUE)); // coop: correlate the local body with the ALife switch
 
 		// For everybody, except client, which contains authorative copy
 		E->Spawn_Write(Packet,FALSE);
@@ -164,7 +175,7 @@ CSE_Abstract* xrServer::Process_spawn(NET_Packet& P, ClientID sender, BOOL bSpaw
 			E->UPDATE_Write(Packet);
 		ClientID clientID;
 		clientID.set(0);
-		SendBroadcast(clientID, Packet, net_flags(TRUE,TRUE));
+		if (!coop::spawn_commit::defer_local_spawn(E)) SendBroadcast(clientID, Packet, net_flags(TRUE,TRUE)); // coop: initial switches wait for local connection serialization
 	}
 	if (!tpExistedEntity)
 	{

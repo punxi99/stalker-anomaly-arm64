@@ -34,6 +34,10 @@
 #include "../xrengine/xr_collide_form.h"
 #include "script_attachment_manager.h"
 #include "player_hud.h"
+#include "coop/coop_join.h"
+#include "coop/coop_entities.h" // coop (PERF-3): the snapshot rounds' list of creatures
+#include "coop/coop_trade.h" // coop: the windows that show an inventory owner let go of it
+#include "xrCoop/coop_mode.h" // coop: the session's mode answers the binder's hook (docs/MODES.md section 4)
 extern MagicBox3 MagicMinBox(int iQuantity, const Fvector* akPoint);
 
 #pragma warning(push)
@@ -119,6 +123,11 @@ void CGameObject::net_Destroy()
 #endif
 
 	VERIFY(m_spawned);
+
+	coop::entities::on_object_destroy(this); // coop (PERF-3): a creature leaves the snapshot rounds' list while it is whole
+	// coop: a talk or trade window that shows this NPC, trader or corpse lets go of it while it is whole
+	if (CInventoryOwner* owner = cast_inventory_owner())
+		coop::trade::on_inv_owner_destroy(*owner);
 
 	::luabind::functor<void> funct;
 	if (ai().script_engine().functor("_G.CGameObject_NetDestroy", funct))
@@ -1050,6 +1059,17 @@ CScriptGameObject* CGameObject::lua_game_object() const
 	{
 		Msg("! you are trying to use a destroyed object [%i]", ID());
 		ai().script_engine().print_stack();
+		// coop: who still holds a destroyed object: the C++ stack for the first 3 hits after a player left a co-op
+		// session (coop::diag), not since the process started: single player and loads would spend them, and every stack
+		// stalls the thread that prints it
+		// coop (adapted): apple's xrCore defines the two-arg LogStackTrace (Platform/xrDebug_posix.cpp) but declares
+		// only the (LPCSTR) overload in xrDebug.h — declare the b73 form here so the hook keeps printing the stack.
+		extern XRCORE_API void LogStackTrace(LPCSTR header, bool printStack);
+		if (coop::diag::take_destroyed_object_stack())
+		{
+			LogStackTrace("! [coop] C++ stack of the access to a destroyed object (first 3 hits after a player left):",
+			    true);
+		}
 		return NULL;
 	}
 	if (!m_lua_game_object)
@@ -1090,7 +1110,8 @@ void CGameObject::shedule_Update(u32 dt)
 	// Msg							("-SUB-:[%x][%s] CGameObject::shedule_Update",smart_cast<void*>(this),*cName());
 	inherited::shedule_Update(dt);
 
-	if (!g_dedicated_server)
+	// coop: a server's process without a window (g_dedicated_server) asks its mode first (binder_may_update)
+	if (!g_dedicated_server || coop::mode().binder_may_update(this))
 		CScriptBinder::shedule_Update(dt);
 }
 

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "resource.h"
 #include "dedicated_server_only.h"
+#include "../xrCore/raylink_version.h" // Anomaly Coop (M3-C): the window title names the engine
 
 #ifdef INGAME_EDITOR
 # include "../include/editor/ide.hpp"
@@ -52,7 +53,10 @@ PROTECT_API void CRenderDevice::Initialize()
 	// The window is an SDL3 window and m_hWnd is its SDL_Window* (xr_window.h)
 	if (m_hWnd == NULL)
 	{
-		R_ASSERT2(xr_window::Create("S.T.A.L.K.E.R.: Anomaly", 1280, 720), "Cannot create the game window");
+		// apple (M3-C, R3): b73 names the window "S.T.A.L.K.E.R.: Anomaly - " RAYLINK_ENGINE_VERSION and keeps a map server's
+		// window out of the taskbar/focus (WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE); the SDL window has no such ex-style here,
+		// so only the title graft is applied.
+		R_ASSERT2(xr_window::Create("S.T.A.L.K.E.R.: Anomaly - " RAYLINK_ENGINE_VERSION, 1280, 720), "Cannot create the game window");
 		m_hWnd = xr_window::Handle();
 	}
 

@@ -3,6 +3,8 @@
 
 #include "xrdebug.h"
 #include "os_clipboard.h"
+#include "raylink_version.h" // the crash dialogs name the engine and its build
+#include "gpu_device_lost.h" // RayLink: why a D3D device was lost (xrDebug::set_device_lost_note)
 
 #include <sal.h>
 #include <dxerr.h>
@@ -85,13 +87,58 @@ namespace crash_saving
 #include <Windows.h>
 #include "mezz_stringbuffer.h"
 #include "../3rd party/stackwalker/include/StackWalker.h"
+#include <psapi.h> // Anomaly Coop: GetProcessMemoryInfo (K32GetProcessMemoryInfo in kernel32, _WIN32_WINNT is Windows 7)
+#include <chrono>
+#include <mutex>
+
+// Anomaly Coop: "<module file name>+0x<offset>" of an address, "0x<address>" outside any module.
+// Fixed buffers, no allocation: the unhandled exception filter calls it too. GetModuleFileNameA may wait for the loader lock
+// when another thread holds it (as the symbol engine of the stack trace below does anyway).
+static void describe_code_address(const void* address, LPSTR out, size_t out_size)
+{
+	MEMORY_BASIC_INFORMATION mbi;
+	char path[MAX_PATH];
+	if (address != nullptr && VirtualQuery(address, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.Type == MEM_IMAGE &&
+		mbi.AllocationBase != nullptr)
+	{
+		const DWORD length = GetModuleFileNameA(static_cast<HMODULE>(mbi.AllocationBase), path, sizeof(path));
+		if (length != 0 && length < sizeof(path))
+		{
+			LPCSTR name = path;
+			for (LPCSTR c = path; *c; ++c)
+				if (*c == '\\' || *c == '/')
+					name = c + 1;
+			_snprintf_s(out, out_size, _TRUNCATE, "%s+0x%llX", name,
+				static_cast<unsigned long long>(static_cast<const char*>(address) - static_cast<const char*>(mbi.AllocationBase)));
+			return;
+		}
+	}
+	_snprintf_s(out, out_size, _TRUNCATE, "0x%p", address);
+}
+
 class xr_StackWalker : public StackWalker {
 public:
     xr_StackWalker() : StackWalker(StackWalker::StackWalkOptions::RetrieveSymbol
         | StackWalker::StackWalkOptions::RetrieveLine
         | StackWalker::StackWalkOptions::SymBuildPath
     ) {}
-protected:    
+protected:
+    // Anomaly Coop: the players have no PDB, and OnOutput below drops every frame without a file and a line, which left a report
+    // with an empty stack. Such a frame is printed as module+0xOFFSET, with the symbol when an export named it; a frame with a
+    // file and a line goes the stock way, unchanged.
+    virtual void OnCallstackEntry(CallstackEntryType eType, CallstackEntry& entry) {
+        if (eType != lastEntry && entry.offset != 0 && entry.lineFileName[0] == 0) {
+            char where[MAX_PATH + 32];
+            describe_code_address(reinterpret_cast<const void*>(entry.offset), where, sizeof(where));
+            LPCSTR name = entry.undFullName[0] ? entry.undFullName : (entry.undName[0] ? entry.undName : entry.name);
+            if (name[0])
+                Msg("%s (%.200s)", where, name);
+            else
+                Msg("%s", where);
+            return;
+        }
+        StackWalker::OnCallstackEntry(eType, entry);
+    }
     virtual void OnOutput(LPCSTR szText) {
         std::string s = szText;
         std::string sLowered = s;
@@ -107,11 +154,20 @@ protected:
         Msg("%s", s.c_str());
     }
 };
+static bool no_dialog(); // Anomaly Coop: below, by silent_fatal_begin
+
 extern void printLuaStack();
 void LogStackTrace(LPCSTR header = nullptr, bool printStack = false)
 {
 	if (!shared_str_initialized)
 		return;
+
+	// Anomaly Coop: DbgHelp is single-threaded, so one walk runs at a time, under the one lock of this function. It is recursive and
+	// bounded because the crash handler calls this too: on the thread whose walk failed inside DbgHelp (re-entry), or while the
+	// thread that holds it waits for something the crashing thread holds (the log). After the bound the walk goes on without it.
+	static std::recursive_timed_mutex* const walk_lock = new std::recursive_timed_mutex(); // never freed: a crash at exit uses it
+	std::unique_lock<std::recursive_timed_mutex> one_walk(*walk_lock, std::defer_lock);
+	one_walk.try_lock_for(std::chrono::seconds(2));
 
     if (header)
 	    Msg("%s", header);
@@ -206,7 +262,7 @@ void xrDebug::gather_info(const char* expression, const char* description, const
     memory_monitor::flush_each_time(false);
 #endif //-USE_MEMORY_MONITOR
 
-	if (!IsDebuggerPresent() && !strstr(GetCommandLine(), "-no_call_stack_assert"))
+	if ((!IsDebuggerPresent() || no_dialog()) && !strstr(GetCommandLine(), "-no_call_stack_assert")) // Anomaly Coop: with the launcher's key the debugger is its watcher, not a developer at a call stack
 	{
 		if (shared_str_initialized)
 			Msg("stack trace:\n");
@@ -232,14 +288,60 @@ void xrDebug::gather_info(const char* expression, const char* description, const
 		if (shared_str_initialized)
 			FlushLog();
 
-		os_clipboard::copy_to_clipboard(assertion_info);
+		if (!m_silent_fatal) // Anomaly Coop: the player's clipboard
+			os_clipboard::copy_to_clipboard(assertion_info);
 	}
+}
+
+// Anomaly Coop: xrDebug::set_silent_fatal. Whatever the crash broke, the process does not stay: the crash handlers and the
+// stack walker below can hang on a lock the crashed thread holds, and the host's process waits for this one to die.
+static DWORD WINAPI silent_fatal_watchdog(LPVOID ms)
+{
+	Sleep(DWORD(UINT_PTR(ms)));
+	TerminateProcess(GetCurrentProcess(), 3);
+	return 0;
+}
+
+// Anomaly Coop: no dialog of ours. A map server (set_silent_fatal) has nobody at its screen. The launcher starts every game with the
+// key: its window shows the error, and that player keeps his crash save and his clipboard.
+static bool no_dialog()
+{
+	return Debug.silent_fatal() || strstr(GetCommandLine(), "-silent_error_mode");
+}
+
+static void silent_fatal_begin()
+{
+	static volatile LONG started = 0;
+	if (!no_dialog() || InterlockedExchange(&started, 1))
+		return;
+	// The log goes out on this thread: TerminateProcess would cut off the log's own, and the launcher reads the error there
+	// (apple: xrLogger::SetImmediateMode(true) comes with the new logger, R3/логгер — см. docs/m3c-report-xrCore.md)
+	const UINT_PTR ms = Debug.silent_fatal() ? 30000 : 180000; // a player's crash save comes first, a long one on a big game
+	CreateThread(NULL, 0, silent_fatal_watchdog, LPVOID(ms), 0, NULL);
+}
+
+void xrDebug::set_silent_fatal()
+{
+	m_silent_fatal = true;
+	// The system's own dialogs too: a DLL that does not load, a fault that never reaches our filter (a corrupted heap, a fast fail)
+	const UINT mode = SetErrorMode(0);
+	SetErrorMode(mode | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 }
 
 void xrDebug::do_exit(const std::string& message)
 {
+	silent_fatal_begin(); // Anomaly Coop
+	// Anomaly Coop: CHECK_OR_EXIT is a crash too (a broken save, a missing level file): the crash handlers run as on
+	// every other crash path (a co-op session lets its link go at once, the console dumps its variables).
+	if (handler)
+		handler();
+	if (m_silent_fatal && shared_str_initialized)
+		Msg("! FATAL: %s", message.c_str());
+	else if (shared_str_initialized) // with the dialog too: the log is the only record a process stopped from outside leaves
+		Msg("FATAL ERROR\n\n[error]Description   : %s\n", message.c_str()); // what the launcher's window reads
 	FlushLog();
-	MessageBox(NULL, message.c_str(), "Error", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+	if (!no_dialog())
+		MessageBox(NULL, message.c_str(), RAYLINK_ENGINE_VERSION " - Error", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
 	TerminateProcess(GetCurrentProcess(), 1);
 }
 
@@ -248,8 +350,16 @@ void xrDebug::do_exit(const std::string& message)
 void xrDebug::backend(const char* expression, const char* description, const char* argument0, const char* argument1,
                       const char* file, int line, const char* function, bool& ignore_always)
 {
+	silent_fatal_begin(); // Anomaly Coop
+
+	// Anomaly Coop: the crash handlers before the crash save. That save is a level save, and its hook armed the co-op
+	// link hold again (coop::on_blocking_work) while the handler that releases the hold for good had not run yet.
+	if (handler)
+		handler();
+
     // we save first
-    crash_saving::save();
+    if (!m_silent_fatal) // Anomaly Coop: the world is the host's, a map server saves nothing
+        crash_saving::save();
     
 	static xrCriticalSection CS
 #ifdef PROFILE_CRITICAL_SECTIONS
@@ -269,20 +379,22 @@ void xrDebug::backend(const char* expression, const char* description, const cha
 	buffer += xr_sprintf(buffer, sizeof(assertion_info) - u32(buffer - &assertion_info[0]),
 	                     "%sPress OK to abort execution%s", endline, endline);
 
-	if (handler)
-		handler();
-
-	FlushLog();
+	FlushLog(); // Anomaly Coop: the log has it all, gather_info wrote it (was: handler(); FlushLog();)
 
     if (IsDebuggerPresent())
         DebugBreak();
+
+	// Anomaly Coop: the log has it all, gather_info wrote it. The key too: a process that crashes before the session set the flag holds
+	// a dialog nobody sits in front of
+	if (no_dialog())
+		TerminateProcess(GetCurrentProcess(), 1);
 
 	ShowCursor(true);
 	ShowWindow(GetActiveWindow(), SW_FORCEMINIMIZE);
 	MessageBox(
 		NULL,
 		assertion_info,
-		"Fatal Error",
+		RAYLINK_ENGINE_VERSION " - Fatal Error",
 		MB_OK | MB_ICONERROR | MB_SYSTEMMODAL
 	);
 
@@ -397,10 +509,56 @@ LPCSTR xrDebug::error2string(long code)
 #endif
 	if (0 == result)
 	{
-		FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM, 0, code, 0, desc_storage, sizeof(desc_storage) - 1, 0);
+		const DWORD written = FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM, 0, code, 0, desc_storage, sizeof(desc_storage) - 1, 0);
 		result = desc_storage;
+		// RayLink: a lost D3D device says why, on the description's own line (the renderer's note,
+		// set_device_lost_note). Every other code, and a lost device with no note to ask, keeps the system's text as it was.
+		char note[256];
+		if (device_lost_note_of(code, note, sizeof(note)))
+		{
+			if (0 == written) // no system text: the code's name, not what the buffer held before
+				xr_gpu::reason_text(code, desc_storage, sizeof(desc_storage));
+			xr_gpu::append_before_line_end(desc_storage, sizeof(desc_storage), note);
+		}
 	}
 	return result;
+}
+
+// RayLink: xrDebug::set_device_lost_note. The renderer's thread sets and clears it, a crash on any
+// thread reads it: a pointer-sized store, volatile so every read goes to memory.
+static device_lost_note* volatile s_device_lost_note = nullptr;
+
+void xrDebug::set_device_lost_note(device_lost_note* note)
+{
+	s_device_lost_note = note;
+}
+
+// SEH only, no C++ object in this function: a driver that faults on its lost device costs the note, not the FATAL that asked.
+static bool call_device_lost_note(device_lost_note* note, long code, char* out, unsigned int out_size)
+{
+	__try
+	{
+		return note(code, out, out_size);
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		return false;
+	}
+}
+
+bool xrDebug::device_lost_note_of(long code, char* out, unsigned int out_size)
+{
+	if (!out || !out_size)
+		return false;
+	out[0] = 0;
+	device_lost_note* const note = s_device_lost_note;
+	if (!note || !xr_gpu::is_device_lost(code))
+		return false;
+	const bool written = call_device_lost_note(note, code, out, out_size);
+	out[out_size - 1] = 0;
+	if (!written)
+		out[0] = 0;
+	return written && out[0] != 0;
 }
 
 void xrDebug::error(long hr, const char* expr, const char* file, int line, const char* function, bool& ignore_always)
@@ -798,11 +956,59 @@ void format_message(LPSTR buffer, const u32& buffer_size)
 #endif //-!_EDITOR
 
 #ifdef NO_BUG_TRAP
+// Anomaly Coop: the first lines of a crash: the exception's code and place (module+offset, the
+// players have no PDB), what an access violation touched, and the memory of that moment (the machines of the reports are
+// often at their commit limit). Fixed buffers, no Lua, no lock of ours; Msg itself copies the line into a
+// string and takes the logger's critical sections, as every other line of this handler does.
+static void log_crash_header(const _EXCEPTION_POINTERS* pExceptionInfo)
+{
+	const EXCEPTION_RECORD* record = pExceptionInfo ? pExceptionInfo->ExceptionRecord : nullptr;
+	if (record)
+	{
+		char where[MAX_PATH + 32];
+		describe_code_address(record->ExceptionAddress, where, sizeof(where));
+		Msg("! crash: exception 0x%08X at %s", static_cast<unsigned>(record->ExceptionCode), where);
+		if ((record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || record->ExceptionCode == EXCEPTION_IN_PAGE_ERROR) &&
+			record->NumberParameters >= 2)
+		{
+			const ULONG_PTR kind = record->ExceptionInformation[0];
+			LPCSTR operation = kind == 0 ? "read" : (kind == 1 ? "write" : (kind == 8 ? "execute (DEP)" : "access"));
+			Msg("! crash: access violation: %s of the address 0x%p", operation,
+				reinterpret_cast<const void*>(record->ExceptionInformation[1]));
+		}
+	}
+
+	MEMORYSTATUSEX memory;
+	memory.dwLength = sizeof(memory);
+	if (GlobalMemoryStatusEx(&memory))
+	{
+		const unsigned long long mb = 1024ull * 1024ull;
+		Msg("! crash: system memory: commit %llu of %llu MB used, physical %llu of %llu MB free, load %u%%",
+			(memory.ullTotalPageFile - memory.ullAvailPageFile) / mb, memory.ullTotalPageFile / mb, memory.ullAvailPhys / mb,
+			memory.ullTotalPhys / mb, static_cast<unsigned>(memory.dwMemoryLoad));
+	}
+
+	PROCESS_MEMORY_COUNTERS_EX counters;
+	ZeroMemory(&counters, sizeof(counters));
+	counters.cb = sizeof(counters);
+	if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)))
+	{
+		const unsigned long long mb = 1024ull * 1024ull;
+		Msg("! crash: process memory: private %llu MB (peak %llu MB), working set %llu MB (peak %llu MB)",
+			static_cast<unsigned long long>(counters.PrivateUsage) / mb,
+			static_cast<unsigned long long>(counters.PeakPagefileUsage) / mb,
+			static_cast<unsigned long long>(counters.WorkingSetSize) / mb,
+			static_cast<unsigned long long>(counters.PeakWorkingSetSize) / mb);
+	}
+}
+
 //AVO: simplify function
 LONG WINAPI UnhandledFilter(_EXCEPTION_POINTERS* pExceptionInfo)
 {
+	silent_fatal_begin(); // Anomaly Coop
 	string256 error_message;
 	format_message(error_message, sizeof(error_message));
+	log_crash_header(pExceptionInfo); // Anomaly Coop: after format_message (it reads GetLastError), before anything else
 
 	CONTEXT save = *pExceptionInfo->ContextRecord;
 	//    BuildStackTrace(pExceptionInfo);
@@ -816,11 +1022,10 @@ LONG WINAPI UnhandledFilter(_EXCEPTION_POINTERS* pExceptionInfo)
 
     LogStackTrace(nullptr, true);
 
-	if (!IsDebuggerPresent())
+	if (!IsDebuggerPresent() && !Debug.silent_fatal()) // Anomaly Coop: the player's clipboard
 	{
 		os_clipboard::copy_to_clipboard("stack trace:\r\n\r\n");
 	}
-
 	//    string4096 buffer;
 	//    for (int i = 0; i < g_stackTraceCount; ++i)
 	//    {
@@ -860,12 +1065,15 @@ LONG WINAPI UnhandledFilter(_EXCEPTION_POINTERS* pExceptionInfo)
     if (IsDebuggerPresent())
         DebugBreak();
 
+	if (no_dialog())
+		TerminateProcess(GetCurrentProcess(), 1); // Anomaly Coop: not back to the system either, the search ends in its dialog
+
 	ShowCursor(true);
 	ShowWindow(GetActiveWindow(), SW_FORCEMINIMIZE);
 	MessageBox(
 		GetTopWindow(NULL),
 		"Unhandled exception occured. See log for details",
-		"Fatal Error",
+		RAYLINK_ENGINE_VERSION " - Fatal Error", // Anomaly Coop / RayLink
 		MB_OK | MB_ICONERROR | MB_SYSTEMMODAL
 	);
 	//    TerminateProcess(GetCurrentProcess(), 1);
@@ -1190,6 +1398,9 @@ void xrDebug::_initialize(const bool& dedicated)
     SetupExceptionHandler(is_dedicated);
 #endif // USE_BUG_TRAP
 	previous_filter = ::SetUnhandledExceptionFilter(UnhandledFilter); // exception handler to all "unhandled" exceptions
+	// Anomaly Coop: a fault that never reaches the filter (a corrupted heap, a fast fail) leaves no system dialog for the launcher to wait on
+	if (no_dialog())
+		SetErrorMode(SetErrorMode(0) | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 
 #if 0
     struct foo

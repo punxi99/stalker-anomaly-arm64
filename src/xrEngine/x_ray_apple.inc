@@ -135,7 +135,7 @@ InitResult Init(const InitParams& params, std::string& error)
 	xr_window::SetBackground(params.background);
 	xr_window::SetOffscreen(params.offscreen);
 	g_app.command_line = build_command_line(params, paths);
-	AppleShell::Log("engine: command line '%s'", g_app.command_line.c_str());
+	AppleShell::Log("engine: command line '%s'", coop::op::redact(g_app.command_line.c_str()).c_str()); // Anomaly Coop: one-time tokens stay out of the log
 
 	// Core._initialize, xrDebug and memory_monitor read the flags through GetCommandLine()
 	xr_set_command_line(g_app.command_line.c_str());
@@ -145,11 +145,19 @@ InitResult Init(const InitParams& params, std::string& error)
 	g_app.physics_attached = true;
 
 	Debug._initialize(false);
+	coop_headless_read_key(g_app.command_line.c_str()); // coop: a server's process is known before the core and the window (b73 WinMain)
 	g_bIntroFinished = TRUE; // no intro video: InitEngine() waits for this
 	g_sLaunchOnExit_app[0] = NULL;
 	g_sLaunchOnExit_params[0] = NULL;
 	compute_build_id();
-	Core._initialize("xray", NULL, TRUE, paths.fsgame_ltx.c_str());
+	// coop: a map server child carries its own -fsltx (b73 WinMain parses it the same way); without the key the
+	// shell's generated fsgame.ltx is used
+	string_path fsgame = "";
+	LPCSTR fsgame_ltx_name = "-fsltx ";
+	if (const char* found = strstr(g_app.command_line.c_str(), fsgame_ltx_name))
+		sscanf(found + xr_strlen(fsgame_ltx_name), "%[^ ] ", fsgame);
+	Core._initialize("xray", coop_process_log_callback(), TRUE, fsgame[0] ? fsgame : paths.fsgame_ltx.c_str());
+	coop_process_configure_sound(); // coop: a server's process plays nothing
 	g_app.core_created = true;
 
 
@@ -170,7 +178,7 @@ InitResult Init(const InitParams& params, std::string& error)
 	register_shell_listener();
 
 	ignore_verify = !strstr(Core.Params, "-dbgdev");
-	Msg("command line %s", Core.Params);
+	Msg("command line %s", coop::op::redact(Core.Params).c_str()); // Anomaly Coop: one-time tokens stay out of the log
 
 	if (params.stop_before_renderer)
 	{

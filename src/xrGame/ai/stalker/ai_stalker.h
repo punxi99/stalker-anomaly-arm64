@@ -185,6 +185,8 @@ public:
 	virtual CAI_Stalker* cast_stalker() { return this; }
 	virtual CCustomMonster* cast_custom_monster() { return this; }
 	virtual CScriptEntity* cast_script_entity() { return this; }
+	virtual CPhraseDialogManager* cast_phrase_dialog_manager() { return this; }
+	virtual CAI_PhraseDialogManager* cast_ai_phrase_dialog_manager() { return this; }
 
 public:
 	void init();
@@ -368,6 +370,7 @@ private:
 	xr_vector<CTradeItem> m_temp_items;
 	u32 m_total_money;
 	bool m_sell_info_actuality;
+	u32 m_sell_info_frame; // coop: Device.dwFrame of m_temp_items (update_sell_info)
 	bool m_can_select_weapon;
 public:
 	bool can_select_weapon() { return m_can_select_weapon; };

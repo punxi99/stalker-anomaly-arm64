@@ -37,22 +37,23 @@ XRCORE_API void dump_phase()
 }
 #endif // DEBUG_MEMORY_MANAGER
 
+// Defaulted for the non-DEBUG_MEMORY_MANAGER configuration (declared in xrMemory.h): the dispatch
+// pointers come from the constant NSDMIs, the object is statically initialized — before every
+// dynamic initializer in the binary (see xrMemory_pso.h for the clang static-init-order story).
+#ifndef DEBUG_MEMORY_MANAGER
+// xrMemory() = default; (implicit, declared = default in the header)
+#else
 xrMemory::xrMemory()
-#ifdef DEBUG_MEMORY_MANAGER
 # ifdef PROFILE_CRITICAL_SECTIONS
     :debug_cs(MUTEX_PROFILE_ID(xrMemory))
 # endif // PROFILE_CRITICAL_SECTIONS
-#endif // DEBUG_MEMORY_MANAGER
 {
-#ifdef DEBUG_MEMORY_MANAGER
-
     debug_mode = FALSE;
-
-#endif // DEBUG_MEMORY_MANAGER
 	mem_copy = xrMemCopy_x86;
 	mem_fill = xrMemFill_x86;
 	mem_fill32 = xrMemFill32_x86;
 }
+#endif // DEBUG_MEMORY_MANAGER
 
 #ifdef DEBUG_MEMORY_MANAGER
 BOOL g_bMEMO = FALSE;

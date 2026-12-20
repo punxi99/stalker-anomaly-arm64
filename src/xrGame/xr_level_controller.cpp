@@ -1257,6 +1257,7 @@ void describe(const std::string& action, RadialEntry& e)
 class CPadRadialUi
 {
 	static const int kMaxSlots = 12;
+
 	CUIStatic m_flat, m_icon, m_text;
 	float m_open = 0.f;
 	float m_hot[kMaxSlots] = {};
@@ -1398,6 +1399,9 @@ public:
 		}
 	}
 };
+
+// ODR-used (std::min binds it to a const int&), so a definition is required alongside the in-class initializer
+const int CPadRadialUi::kMaxSlots;
 
 CPadRadialUi* g_pad_radial_ui = nullptr;
 } // namespace

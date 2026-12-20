@@ -205,6 +205,23 @@ public:
 	void MGunFireEnd();
 	void MGunUpdateFire();
 	virtual void OnShot();
+	void play_shot_fx(const Fvector& fire_pos);
+
+	// coop: the host flies and shoots, a client copies what is seen and heard of it (coop_presence.h)
+	void coop_shot(const Fvector& pos, const Fvector& dir, bool bullets);
+	void coop_rocket(const Fvector& pos);
+	void coop_blast();
+	void coop_state(u8 flags, float health, const Fvector& aim);
+	u8 coop_flags();
+	Fvector coop_aim();
+
+private:
+	void coop_update_weapons();
+	u32 m_coop_aim_until;
+	u32 m_coop_track_until;
+	bool m_coop_engine_on;
+
+public:
 
 	void UpdateMGunDir();
 	void UpdateWeapons();
@@ -329,6 +346,7 @@ public:
 
 	virtual CGameObject* cast_game_object() { return this; }
 	virtual CExplosive* cast_explosive() { return this; }
+	virtual CHelicopter* cast_helicopter() { return this; }
 	virtual CPHSkeleton* PHSkeleton() { return this; }
 
 public:

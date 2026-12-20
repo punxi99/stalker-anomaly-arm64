@@ -30,12 +30,16 @@
 #include "../Include/xrRender/RenderDeviceRender.h"
 #include "imgui_base.h"
 #include "xr_window.h"
+#include <atomic> // Anomaly Coop: CRenderDevice::m_ui_cursor_visible
+#include "../xrCore/_thread_types.h" // apple (M3-C, R3): xr_task_group for CRenderDevice::secondary_tasks (b73: xrSyncronize.h)
 
 #ifdef INGAME_EDITOR
 # include "../Include/editor/interfaces.hpp"
 #endif // #ifdef INGAME_EDITOR
 
 class engine_impl;
+
+extern ENGINE_API bool g_dedicated_server; // coop: the window and the renderer of a server's process read it (IGame_Persistent.h)
 
 #pragma pack(push,4)
 
@@ -161,6 +165,11 @@ private:
 	RECT m_rcWindowBounds;
 	RECT m_rcWindowClient;
 
+	// Anomaly Coop: free cursor in windowed menus (owner, 2026-10-23); see UpdateCursorClip
+	bool m_window_focused = false; // real WM_ACTIVATE state (b_is_Active stays TRUE under g_always_active)
+	bool m_cursor_clipped = false; // what ClipCursor was given last: a rectangle (true) or NULL (false)
+	RECT m_cursor_clip_rect = {};  // that rectangle, in screen coordinates
+
 	//u32 Timer_MM_Delta;
 	//CTimer_paused Timer;
 	//CTimer_paused TimerGlobal;
@@ -182,6 +191,15 @@ public:
 	// BOOL b_is_Ready;
 	// BOOL b_is_Active;
 	void OnWM_Activate(WPARAM wParam, LPARAM lParam);
+
+	// Anomaly Coop: free cursor in windowed menus (owner, 2026-10-23)
+	// The one place that calls ClipCursor: cursor_should_clip() (cursor_policy.h) decides, the last state is cached.
+	// force = apply again even if nothing changed (device reset, resize, activation: the rectangle may have moved).
+	// Main thread only.
+	void UpdateCursorClip(bool force = false);
+	// Copy of CUICursor::IsVisible() (menu, inventory, PDA or dialog open), kept by CUICursor::Show / Hide: xrEngine
+	// cannot see xrGame. Atomic: the scheduler can open a dialog from a worker thread.
+	std::atomic<bool> m_ui_cursor_visible{ false };
 public:
 	//ref_shader m_WireShader;
 	//ref_shader m_SelectionShader;
@@ -220,6 +238,42 @@ public:
 	CRegistrator<pureFrame> seqFrameMT;
 	CRegistrator<pureDeviceReset> seqDeviceReset;
 	xr_vector<fastdelegate::FastDelegate0<>> seqParallel;
+
+	// ForserX: Pre-Render sequence
+	// apple (M3-C, R3): b73 declares these as xr_delegate<void()>, but apple's older fastdelegate (FastDelegate<R()>
+	// specialization != FastDelegate0) does not implicitly convert from xr_make_delegate; FastDelegate0<> is the same
+	// delegate bit for bit.
+	xr_vector<fastdelegate::FastDelegate0<>> seqParallelRender;
+	xr_vector<fastdelegate::FastDelegate0<>> seqParallelBeforRender;
+
+	// seqParallelBeforRender is filled from the particle worker thread
+	// (CParticleGroup::SItem::OnFrame) and drained on the main thread in
+	// CRenderDevice::on_idle(). Guard every access with this section.
+	// Same pattern as CEventAPI::CS and CEffect_Rain::rainCS.
+	xrCriticalSection seqParallelBeforRenderCS;
+
+	fastdelegate::FastDelegate0<> ParticleWorkerCallback;
+	fastdelegate::FastDelegate0<> ModelDefferClear;
+
+	// Anomaly Coop (M3-C, R3): the frames since the last coop_mapserver_stats: their work, without a map server's sleep to its frame rate
+	struct FrameWork
+	{
+		u32 frames = 0;
+		u32 total_ms = 0;
+		u32 worst_ms = 0;
+
+		void add(u32 ms)
+		{
+			++frames;
+			total_ms += ms;
+			if (ms > worst_ms)
+				worst_ms = ms;
+		}
+	} frame_work;
+
+	// Anomaly Coop (M3-C, R3): parallel collector of the frame (EngineThreading.h); b73 runs it as one task group,
+	// the apple port keeps its own mt_Thread pair, so this group only waits what was explicitly run on it (staged).
+	xr_task_group secondary_tasks;
 
 	bool isRendering;
 
@@ -532,6 +586,7 @@ private:
 };
 
 extern ENGINE_API CRenderDevice Device;
+extern ENGINE_API CRenderDevice* DevicePtr;
 
 #ifndef _EDITOR
 #define RDEVICE Device
@@ -558,6 +613,10 @@ public:
 
 	bool b_registered;
 	bool b_need_user_input;
+
+	bool IsActive() const {
+		return b_registered;
+	}
 };
 
 extern ENGINE_API CLoadScreenRenderer load_screen_renderer;

@@ -8,6 +8,7 @@
 #include "../../xrEngine/xr_object.h"
 #include "../../xrEngine/x_ray.h"
 #include "../../xrEngine/GameFont.h"
+#include "../../xrEngine/IGame_Persistent.h"
 #include "SkeletonCustom.h"
 
 float wallmark_range_static = 100.f;
@@ -309,6 +310,11 @@ void CWallmarksEngine::AddWallmark_internal(CDB::TRI* pTri, const Fvector* pVert
 	AddWallmark_internal(pTri, pVerts, contact_point, hShader, sz, ttl, random_rotation ? ::Random.randF(-20.f, 20.f) : 0.f);
 }
 
+// coop-гварды ниже читают эти флаги (в b73 их переменные вынесены сюда из xr_ioc_cmd.cpp); apple (M3-C, R3): определены здесь,
+// регистрация в консоли (xr_ioc_cmd.cpp) — вне зоны M3-C.
+BOOL r_wallmarks_static = TRUE;
+BOOL r_wallmarks_dynamic = TRUE;
+
 void CWallmarksEngine::AddStaticWallmark(CDB::TRI* pTri, const Fvector* pVerts, const Fvector& contact_point,
                                          ref_shader hShader, float sz, float ttl, bool ignore_opt, bool random_rotation)
 {
@@ -318,6 +324,9 @@ void CWallmarksEngine::AddStaticWallmark(CDB::TRI* pTri, const Fvector* pVerts, 
 void CWallmarksEngine::AddStaticWallmark(CDB::TRI* pTri, const Fvector* pVerts, const Fvector& contact_point,
 	ref_shader hShader, float sz, float ttl, bool ignore_opt, float rotation)
 {
+	if (!r_wallmarks_static || g_dedicated_server) // Anomaly Coop: a map server: nobody sees them, the ray queries are for nothing
+		return;
+
 	// optimization cheat: don't allow wallmarks more than 100 m from viewer/actor
 	if (!ignore_opt && contact_point.distance_to_sqr(Device.vCameraPosition) > _sqr(wallmark_range_static))
 		return;
@@ -331,6 +340,9 @@ void CWallmarksEngine::AddStaticWallmark(CDB::TRI* pTri, const Fvector* pVerts, 
 void CWallmarksEngine::AddSkeletonWallmark(const Fmatrix* xf, CKinematics* obj, ref_shader& sh, const Fvector& start,
                                            const Fvector& dir, float size, float ttl, bool ignore_opt)
 {
+	if (!r_wallmarks_dynamic || g_dedicated_server) // Anomaly Coop: the same
+		return;
+
 	if (::RImplementation.phase != CRender::PHASE_NORMAL) return;
 	// optimization cheat: don't allow wallmarks more than 50 m from viewer/actor
 	if (!ignore_opt && xf->c.distance_to_sqr(Device.vCameraPosition) > _sqr(wallmark_range_skeleton)) return;
@@ -343,6 +355,9 @@ void CWallmarksEngine::AddSkeletonWallmark(const Fmatrix* xf, CKinematics* obj, 
 
 void CWallmarksEngine::AddSkeletonWallmark(intrusive_ptr<CSkeletonWallmark> wm)
 {
+	if (!r_wallmarks_dynamic || g_dedicated_server) // Anomaly Coop: the same
+		return;
+
 	if (::RImplementation.phase != CRender::PHASE_NORMAL) return;
 
 	if (!::RImplementation.val_bHUD)

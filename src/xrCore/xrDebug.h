@@ -4,16 +4,26 @@
 
 typedef void crashhandler(void);
 typedef void on_dialog(bool before);
+// RayLink: the renderer's note on why its D3D device was lost (gpu_device_lost.h). It writes a
+// terminated note into out and answers true, or answers false. The crash path calls it: no exceptions, no heavy work, no
+// call into Debug. code is the HRESULT the failed call returned.
+typedef bool device_lost_note(long code, char* out, unsigned int out_size);
 
 class XRCORE_API xrDebug
 {
 private:
 	crashhandler* handler;
 	on_dialog* m_on_dialog;
+	bool m_silent_fatal = false; // Anomaly Coop: set_silent_fatal (zero-initialized with the global Debug object)
 
 public:
 	void _initialize(const bool& dedicated);
 	void _destroy();
+
+	// Anomaly Coop: for a process with no window and nobody at its screen (a map server): a fatal error goes to the log and the
+	// process leaves at once with a non-zero code, no dialog, no crash save, the player's clipboard left alone.
+	void set_silent_fatal();
+	bool silent_fatal() const { return m_silent_fatal; }
 
 public:
 	crashhandler* get_crashhandler()
@@ -37,6 +47,13 @@ public:
 	}
 
 	LPCSTR error2string(long code);
+
+	// RayLink: xrCore knows no D3D. The renderer sets its note after it creates its device and
+	// clears it (nullptr) before it releases it; a process without a hardware device never sets one. error2string appends the
+	// note to the system's text of DXGI_ERROR_DEVICE_REMOVED / _RESET / _HUNG; every other code keeps its text as it was.
+	void set_device_lost_note(device_lost_note* note);
+	// The note for code into out: true when one was written; false (out empty) for any other code or without a note.
+	bool device_lost_note_of(long code, char* out, unsigned int out_size);
 
 	void gather_info(const char* expression, const char* description, const char* argument0, const char* argument1,
 	                 const char* file, int line, const char* function, LPSTR assertion_info,
@@ -90,6 +107,10 @@ IC std::string __cdecl make_string(LPCSTR format, ...)
 
 extern XRCORE_API xrDebug Debug;
 
+// The header line, then (printStack) the Lua and C++ stacks; any thread, the crash handler too (xrDebugNew.cpp).
+// NOTE (M3-C): b73 declares this as one function `LogStackTrace(LPCSTR header = nullptr, bool printStack = false)`;
+// the apple build keeps the two-overload form (Platform/xrDebug_posix.cpp defines both) — collapsing to the b73
+// signature must go together with removing the (LPCSTR) overload there (outside this module's scope).
 XRCORE_API void LogStackTrace(LPCSTR header);
 
 #include "xrDebug_macros.h"

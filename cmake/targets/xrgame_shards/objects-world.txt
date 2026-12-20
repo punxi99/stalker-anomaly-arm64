@@ -128,6 +128,7 @@ xrGame/map_location.h
 xrGame/map_location_defs.h
 xrGame/map_manager.cpp
 xrGame/map_manager.h
+xrGame/map_manager_script.cpp
 xrGame/min_obb.cpp
 xrGame/Mincer.cpp
 xrGame/Mincer.h

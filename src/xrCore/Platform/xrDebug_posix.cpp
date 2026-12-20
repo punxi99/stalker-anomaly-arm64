@@ -222,14 +222,16 @@ void xrDebug::gather_info(const char* expression, const char* description, const
 		LogStackTrace(nullptr, true);
 		if (shared_str_initialized)
 			FlushLog();
-		os_clipboard::copy_to_clipboard(assertion_info);
+		if (!m_silent_fatal) // Anomaly Coop: the player's clipboard (b73)
+			os_clipboard::copy_to_clipboard(assertion_info);
 	}
 }
 
 void xrDebug::do_exit(const std::string& message)
 {
 	FlushLog();
-	MessageBox(NULL, message.c_str(), "Error", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+	if (!m_silent_fatal) // Anomaly Coop: no dialog of ours, a server's process has nobody at its screen (b73)
+		MessageBox(NULL, message.c_str(), "Error", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
 	_exit(1);
 }
 
@@ -262,7 +264,8 @@ void xrDebug::backend(const char* expression, const char* description, const cha
 	if (IsDebuggerPresent())
 		DebugBreak();
 
-	MessageBox(NULL, assertion_info, "Fatal Error", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+	if (!m_silent_fatal) // Anomaly Coop: no dialog of ours, a server's process has nobody at its screen (b73)
+		MessageBox(NULL, assertion_info, "Fatal Error", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
 
 	if (get_on_dialog())
 		get_on_dialog()(false);
@@ -535,6 +538,43 @@ void debug_on_thread_spawn()
 	std::set_terminate(terminate_handler);
 	std::set_new_handler(out_of_memory_handler);
 }
+
+// ------------------------------------------------------------------ Anomaly Coop: xrDebug::set_silent_fatal
+// b73 keeps the definition in xrDebugNew.cpp, which the apple build does not compile: here it follows the compiled
+// xrDebug_posix.cpp. A process with no window and nobody at its screen (a map server, the launcher starts it) marks
+// itself: a fatal error goes to the log and the process leaves at once — the dialog paths above (backend, do_exit)
+// and the player's clipboard in gather_info check the flag. On POSIX there is no system error dialog to suppress
+// (the Windows build's SetErrorMode flags); the OS crash reporter stays enabled, the report is for the log.
+void xrDebug::set_silent_fatal() { m_silent_fatal = true; }
+
+// ------------------------------------------------------------------ RayLink: the renderer's lost-device note
+// The Windows build keeps this in xrDebugNew.cpp, which is not in the apple source list: here the definitions follow the
+// compiled xrDebug_posix.cpp. The note itself is the renderer's callback (dx10HW.cpp sets it on Windows only, through the
+// USE_DX11 && !XR_PLATFORM_APPLE guard), so on apple device_lost_note_of only ever reports "no note" - but the API and the
+// hook stay whole, and the log lines at the call sites keep their shape.
+#include "../gpu_device_lost.h"
+
+static device_lost_note* volatile s_device_lost_note = nullptr;
+
+void xrDebug::set_device_lost_note(device_lost_note* note) { s_device_lost_note = note; }
+
+bool xrDebug::device_lost_note_of(long code, char* out, unsigned int out_size)
+{
+	if (!out || !out_size)
+		return false;
+	out[0] = 0;
+	device_lost_note* const note = s_device_lost_note;
+	// No SEH here (POSIX): a note that faults would have crashed the Windows build the same way through __except's
+	// filter, only later; the renderer's own note is a plain query, it does not fault.
+	if (!note || !xr_gpu::is_device_lost(code))
+		return false;
+	const bool written = note(code, out, out_size);
+	out[out_size - 1] = 0;
+	if (!written)
+		out[0] = 0;
+	return written && out[0] != 0;
+}
+
 
 void xrDebug::_initialize(const bool& dedicated)
 {

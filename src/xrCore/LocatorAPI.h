@@ -80,6 +80,7 @@ private:
 	};
 
 	DEFINE_MAP_PRED(LPCSTR, FS_Path*, PathMap, PathPairIt, pred_str);
+	typedef PathMap::const_iterator PathConstPairIt; // const iteration helper (root_alias_of)
 	PathMap pathes;
 
 	DEFINE_SET_PRED(file, files_set, files_it, file_pred);
@@ -199,6 +200,13 @@ public:
 	FS_Path* get_path(LPCSTR path);
 	FS_Path* append_path(LPCSTR path_alias, LPCSTR root, LPCSTR add, BOOL recursive);
 	LPCSTR update_path(string_path& dest, LPCSTR initial, LPCSTR src);
+
+	// Anomaly Coop: the registered alias ('$monolith_overlay$', a mounted mod's '$mod_<id>$', ...) whose resolved root
+	// is a prefix of 'virtual_path' ('\' separators, any case), longest match wins. Writes the alias to 'alias_out' and
+	// the length of the matched root to 'root_len'. False when no registered root contains the path. A manifest names a
+	// file mounted outside $fs_root$ by its alias ('$monolith_overlay$\monolith_overlay.db0'), never by the absolute
+	// path: two machines compare manifests without their home directories.
+	bool root_alias_of(LPCSTR virtual_path, string_path& alias_out, size_t& root_len) const;
 
 	int file_list(FS_FileSet& dest, LPCSTR path, u32 flags = FS_ListFiles, LPCSTR mask = 0);
 

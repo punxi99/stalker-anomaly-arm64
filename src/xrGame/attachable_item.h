@@ -10,6 +10,7 @@
 
 class CPhysicsShellHolder;
 class CInventoryItem;
+class CTorch;
 
 class CAttachableItem
 {
@@ -29,6 +30,8 @@ public:
 	virtual ~CAttachableItem();
 	virtual DLL_Pure* _construct();
 	virtual CAttachableItem* cast_attachable_item() { return this; }
+	virtual CInventoryItem* cast_inventory_item() { return nullptr; }
+	virtual CTorch* cast_torch() { return nullptr; }
 	virtual void reload(LPCSTR section);
 	virtual void OnH_A_Chield();
 	virtual void OnH_A_Independent();
@@ -43,6 +46,8 @@ public:
 	IC u16 bone_id() const;
 	IC void set_bone_id(u16 bone_id);
 	IC const Fmatrix& offset() const;
+	// coop: validated host attachment pose; caller disables the item before changing it.
+	void coop_set_attach_position(LPCSTR bone, const Fmatrix& offset) { m_bone_name = bone; m_offset = offset; }
 	IC bool enabled() const;
 	virtual void enable(bool value);
 protected:

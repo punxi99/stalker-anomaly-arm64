@@ -40,6 +40,34 @@ list(APPEND xrengine_sources
     "${ANOMALY_SRC_DIR}/xrEngine/xr_graphics_profile.cpp"
 )
 
+# RayLink game-layer additions (M3-B, groups R4/R5 of docs/m0-diff-map.md). Behind RAYLINK_GAME (declared with the
+# same meaning in src/xrCore/CMakeLists.txt) so the single-player build is untouched. Only what compiles today goes
+# into the target: coop_steam_process.cpp (dlopen Steam flat API), coop_host_console.cpp (POSIX terminal console),
+# srv/coop_server_process.cpp (all its hooks landed: g_coop_dedicated, Core.ParamsData, Debug.set_silent_fatal,
+# psSoundSilent) and, since M3-E (the loader is dlopen: bundle Contents/Frameworks, ~/Library/Application Support/
+# RenderDoc, /usr/local/lib), renderdoc_integration.cpp.
+# Staged but NOT compiled: EngineThreading.cpp (b73 profiling macros PROF_THREAD/PROF_EVENT, CEffect_Rain::UpdateItems,
+# ISpatialShared/STYPE_PARTICLE/STYPE_RENDERABLESHADOW — the ISpatial refactor and Rain.h hook are M1-A items).
+# Header-only R5 files (coop_process.h,
+# sheduler_viewers.h, cursor_policy.h, font_family_rules.h, ui_size_policy.h,
+# coop_motion_library.h, renderdoc_*.h, srv/coop_host_console.h) reach consumers through include paths.
+if(RAYLINK_GAME)
+    list(APPEND xrengine_sources
+        "${ANOMALY_SRC_DIR}/xrEngine/hostplay/coop_steam_process.cpp"
+        "${ANOMALY_SRC_DIR}/xrEngine/srv/coop_host_console.cpp"
+        "${ANOMALY_SRC_DIR}/xrEngine/srv/coop_server_process.cpp"
+        "${ANOMALY_SRC_DIR}/xrEngine/renderdoc_integration.cpp"
+        # mt_Scheduler/mt_SchedulerRT flag definitions while the real EngineThreading.cpp (b73
+        # mt-scheduler) is staged behind the R7/ISpatial refactor.
+        "${ANOMALY_SRC_DIR}/xrEngine/platform/mt_scheduler_compat.cpp"
+    )
+    # Staged again: EngineThreading.cpp is real b73 threading — ISpatialShared spatial hand-off,
+    # CSheduler::UpdateDeferred/UpdateFinalize, CCustomHUD::OnFrameMT, CEffect_Rain::UpdateItems,
+    # STYPE_PARTICLE/RENDERABLESHADOW. All are the b73 scheduler/ISpatial refactor (R7/M1-A merge).
+    # mt_Scheduler/mt_SchedulerRT (the only symbols consumers need today) live in
+    # platform/mt_scheduler_compat.cpp until then.
+endif()
+
 # Third-party code xrEngine compiles itself (the Windows solution has imgui.vcxproj and giflib.vcxproj). Dear ImGui
 # without its DX9/DX10 backends: the renderer draws it through the stock DX11 backend, which runs on the Metal shim. imconfig.h routes IM_ASSERT to the engine log, so it takes the
 # engine include configuration.
@@ -59,6 +87,7 @@ anomaly_add_module(xrEngine
         "${ANOMALY_SRC_DIR}/xrEngine"
         "${ANOMALY_SRC_DIR}/3rd party/imgui"
         "${ANOMALY_SRC_DIR}/3rd party/giflib"
+        "${ANOMALY_SRC_DIR}/xrCoop"     # coop_*_rules.h, coop_line_writer.h (srv console, M3-B)
     DEFINES ${xrengine_defines}
     LINK luabind Anomaly::Lua OpenAL::OpenAL Vorbis::vorbis Ogg::ogg Theora::theora
          xrAPI xrCDB xrSound xrNetServer xrParticles xrPhysics xrXMLParser lua_extensions

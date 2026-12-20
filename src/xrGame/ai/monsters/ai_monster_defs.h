@@ -432,7 +432,8 @@ enum EHitSide
 	eSideFront = u32(0),
 	eSideBack,
 	eSideLeft,
-	eSideRight
+	eSideRight,
+	eSideCount // coop: the hit-sides bound of a direction table (coop_presence.cpp)
 };
 
 

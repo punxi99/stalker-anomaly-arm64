@@ -29,6 +29,14 @@ endif()
 include(Dependencies)
 include(AnomalyModules)
 
+# RayLink coop network core (engine-b73 src/xrCoop + the vendored ENet): a graphics-free static
+# library, off by default so the single-player build is untouched (docs/m1-core-port.md). Builds
+# standalone too: cmake -S src/xrCoop -B <dir>.
+option(RAYLINK_COOP "Build the RayLink coop network core (xrCoop_core)" OFF)
+if(RAYLINK_COOP)
+    add_subdirectory(src/xrCoop)
+endif()
+
 # Engine libraries.
 add_subdirectory("src/3rd party/luabind")
 add_subdirectory("src/3rd party/ode")

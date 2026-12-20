@@ -33,6 +33,8 @@ class CGamePersistent :
 
 	fastdelegate::FastDelegate0<> m_intro_event;
 
+	xrCriticalSection loadTitleCs; // coop: LoadTitle runs from several threads, serialize the load stage
+
 	void xr_stdcall start_logo_intro();
 	void xr_stdcall update_logo_intro();
 
@@ -54,6 +56,8 @@ public:
 	virtual float OnThunderboltSound(LPCSTR file, float distance);
 	virtual float OnRainSound(LPCSTR file);
 
+	virtual void OnDeviceResetBegin(); // coop: keep the session link alive through the reset
+	virtual void OnWindowSwitchBegin(); // coop: keep the session link alive through the window switch
 private:
 
 public:

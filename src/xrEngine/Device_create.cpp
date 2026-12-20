@@ -4,6 +4,7 @@
 #include "../Include/xrRender/DrawUtils.h"
 //#include "xr_effgamma.h"
 #include "render.h"
+#include "IGame_Persistent.h"
 #include "dedicated_server_only.h"
 #include "../xrcdb/xrxrc.h"
 #include "MonitorList.h"
@@ -183,8 +184,9 @@ PROTECT_API void CRenderDevice::Create()
 	}
 
 #ifdef XR_PLATFORM_APPLE
-	xr_window::SetMode(xr_window::Mode(g_screenmode), psCurrentVidMode[0], psCurrentVidMode[1],
-	                   xr_display_from_monitor(GetStartupMonitor()));
+	if (!g_dedicated_server) // Anomaly Coop: without SWP_NOACTIVATE this takes the focus from the player's game
+		xr_window::SetMode(xr_window::Mode(g_screenmode), psCurrentVidMode[0], psCurrentVidMode[1],
+		                   xr_display_from_monitor(GetStartupMonitor()));
 #else
 	DWORD style;
 	if (g_screenmode == 0)
@@ -240,9 +242,13 @@ PROTECT_API void CRenderDevice::Create()
 	GetClientRect(m_hWnd, &winRect);
 	clientWidth = winRect.right;
 	clientHeight = winRect.bottom;
-	MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
-	ClipCursor(&winRect);
-	SetActiveWindow(m_hWnd);
+	// Anomaly Coop: free cursor in windowed menus (owner, 2026-10-23)
+	// The stock code clipped here unconditionally (the window is about to become active); WM_ACTIVATE corrects
+	// m_window_focused if it is not.
+	m_window_focused = true;
+	UpdateCursorClip(true);
+	if (!g_dedicated_server) // Anomaly Coop: the same
+		SetActiveWindow(m_hWnd);
 
 	string_path fname;
 	FS.update_path(fname, "$game_data$", "shaders.xr");

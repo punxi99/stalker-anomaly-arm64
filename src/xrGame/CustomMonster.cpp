@@ -46,6 +46,7 @@
 #include "client_spawn_manager.h"
 #include "moving_object.h"
 #include "level_path_manager.h"
+#include "coop/coop_remote.h"
 
 // Lain: added
 #include "../xrEngine/IGame_Level.h"
@@ -332,7 +333,7 @@ void CCustomMonster::shedule_Update(u32 DT)
 
 	float dt = float(DT) / 1000.f;
 	// *** general stuff
-	if (g_Alive())
+	if (g_Alive() && !coop::remote::is_remote_creature(this)) // coop: puppets do not perceive
 	{
 		if (false && g_mt_config.test(mtAiVision))
 #ifndef DEBUG
@@ -418,6 +419,17 @@ void CCustomMonster::shedule_Update(u32 DT)
 	}
 }
 
+// coop: movement is integrated in UpdateCL, with a step of at most 100 ms (client_update_fdelta), and UpdateCL runs
+// every frame only for crows. An NPC that is not one walks 100 ms per scheduler step (625 ms far from the camera): 1/6 of its
+#include "../xrEngine/sheduler_viewers.h" // coop: the host's camera is not where the players are
+
+// speed. The host's camera is not where the players are, so an NPC next to a client has to be a crow too. The same goes for
+// the client's own character on the host (a stalker, driven in UpdateCL): without it, it moved in jumps.
+BOOL CCustomMonster::AlwaysTheCrow()
+{
+	return g_Alive() && shedule_viewers::frame_update(Position());
+}
+
 void CCustomMonster::net_update::lerp(CCustomMonster::net_update& A, CCustomMonster::net_update& B, float f)
 {
 	// 
@@ -471,6 +483,14 @@ void CCustomMonster::UpdateCL()
 			START_PROFILE("CustomMonster/client_update/sound_player")
 				update_sound_player();
 			STOP_PROFILE
+		}
+
+		if (coop::remote::update_cl(this)) // coop: puppet, placed and animated from snapshots
+		{
+			if (g_Alive())
+				eye_pp_s0();
+			update_animation_movement_controller();
+			return;
 		}
 
 		START_PROFILE("CustomMonster/client_update/network extrapolation")

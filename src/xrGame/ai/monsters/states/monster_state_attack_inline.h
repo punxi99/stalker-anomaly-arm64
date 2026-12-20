@@ -14,6 +14,7 @@
 #include "../ai_monster_squad_manager.h"
 
 #include "../../../actor.h"
+#include "../../../coop/coop_ai.h" // coop: is_player
 
 #define TEMPLATE_SPECIALIZATION template <\
 	typename _Object\
@@ -193,7 +194,8 @@ bool CStateMonsterAttackAbstract::check_run_away_state()
 			return true;
 		else m_time_next_run_away = Device.dwTimeGlobal + 10000;
 	}
-	else if ((this->object->EnemyMan.get_enemy() != Actor()) && this->object->Morale.is_despondent() && (m_time_next_run_away <
+	// coop: a monster never flees a player: it fled clients and never the host
+	else if (!coop::npc_ai::is_player(this->object->EnemyMan.get_enemy()) && this->object->Morale.is_despondent() && (m_time_next_run_away <
 		Device.dwTimeGlobal))
 	{
 		return true;

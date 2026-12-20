@@ -325,6 +325,8 @@ DEFINE_VECTOR(xr_rtoken, RTokenVec, RTokenVecIt);
 #include "intrusive_ptr.h"
 
 #include "net_utils.h"
+// apple (M3-E): R6 hook — Core.ParamsData (engine-b73 xrCore.h L309/L344), closes the staged M3-B xrParams.cpp
+#include "xrParams.h"
 
 // CRC32 functions
 XRCORE_API u32 crc32(const void* P, u32 len);
@@ -355,12 +357,16 @@ public:
 	string64 UserName;
 	string64 CompName;
 	char* Params;
+	xr_bitsetflags<ECoreParams> ParamsData; // Anomaly Coop (R6): parsed command-line switches, see xrParams.h
 	DWORD dwFrame;
 	bool april1;
 
 public:
 	void _initialize(LPCSTR ApplicationName, LogCallback cb = 0, BOOL init_fs = TRUE, LPCSTR fs_fname = 0);
 	void _destroy();
+	IC bool isDebug() { // Anomaly Coop (R6): verbatim engine-b73 xrCore.h L351
+		return ParamsData.test(ECoreParams::dbg) || ParamsData.test(ECoreParams::dbgdev) || ParamsData.test(ECoreParams::dbgact) || ParamsData.test(ECoreParams::dbgbullet);
+	}
 };
 
 //Borland class dll interface

@@ -21,6 +21,8 @@
 #include "file_transfer.h"
 #include "screenshot_server.h"
 #include "xrServer_info.h"
+#include "coop/coop_entities.h"
+#include "coop/coop_requests.h" // coop: keep_released
 #include <functional>
 
 #pragma warning(push)
@@ -870,6 +872,7 @@ if( dbg_net_Draw_Flags.test( dbg_destroy ) )
 		Msg	("xrServer::entity_Destroy : [%d][%s][%s]",P->ID,P->name(),P->name_replace());
 #endif
 	R_ASSERT(P);
+	coop::entities::mirror_on_destroy(*this, P); // coop: logs a client's entity still listed by its holder
 	entities.erase(P->ID);
 	m_tID_Generator.vfFreeID(P->ID, Device.TimerAsync());
 
@@ -879,6 +882,13 @@ if( dbg_net_Draw_Flags.test( dbg_destroy ) )
 	P->owner = NULL;
 	if (!ai().get_alife() || !P->m_bALifeControl)
 	{
+		// coop: an item a client created under a leased id and took back after the host refused it
+		// stays allocated for a while (a script may still hold it); requests frees it later.
+		if (coop::requests::keep_released(P))
+		{
+			P = NULL;
+			return;
+		}
 		// Scripts hold on to the server entities the simulator gave them and read them after they are gone (axr_companions keeps
 		// squads in a table); the entity is freed when the simulator unloads. See CALifeSimulatorBase::defer_destroy.
 		if (ai().get_alife())

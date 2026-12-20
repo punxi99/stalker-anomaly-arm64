@@ -103,8 +103,10 @@ public:
 	// debug
 #ifdef DEBUG
 	virtual void						DebugRender			(Fmatrix& XFORM) = 0;
-	virtual shared_str			_BCL	getDebugName		() = 0;
 #endif
+	// apple (M3-E): getDebugName moved out of the DEBUG guard per engine-b73 Kinematics.h L115 — the coop HUD
+	// motion hook asks for it in release too; CKinematics already implements it unconditionally.
+	virtual shared_str			_BCL	getDebugName		() = 0;
 };
 
 IC IKinematics* PKinematics(IRenderVisual* V) { return V ? V->dcast_PKinematics() : 0; }

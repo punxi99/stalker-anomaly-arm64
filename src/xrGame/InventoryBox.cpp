@@ -9,6 +9,8 @@
 #include "ui/UIActorMenu.h"
 #include "uigamecustom.h"
 #include "inventory_item.h"
+#include "coop/coop_trade.h"
+#include "xrCoop/coop_container_rules.h"
 
 CInventoryBox::CInventoryBox()
 {
@@ -61,8 +63,13 @@ void CInventoryBox::OnEvent(NET_Packet& P, u16 type)
 			VERIFY(itm);
 			xr_vector<u16>::iterator it;
 			it = std::find(m_items.begin(), m_items.end(), id);
-			VERIFY(it!=m_items.end());
-			m_items.erase(it);
+			// coop: erase only an id the box lists, detach only its own child. On a
+			// co-op client "taken out" may come for an item the box never took or that is no game object here: the stock
+			// erase(end()) (VERIFY is debug-only) memmoved -2 bytes, and H_SetParent(NULL) took another holder's item
+			const coop::container::BoxStep step =
+				coop::container::box_reject(itm != nullptr, it != m_items.end(), itm && itm->H_Parent() == this);
+			if (step.unlist)
+				m_items.erase(it);
 
 			bool just_before_destroy = !P.r_eof() && P.r_u8();
 			bool dont_create_shell = (type == GE_TRADE_SELL) || just_before_destroy;
@@ -86,6 +93,7 @@ void CInventoryBox::UpdateCL()
 
 void CInventoryBox::net_Destroy()
 {
+	coop::trade::on_inv_box_destroy(*this); // coop: an open search window lets go of the box first
 	inherited::net_Destroy();
 }
 
