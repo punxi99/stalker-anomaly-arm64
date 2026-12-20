@@ -22,6 +22,8 @@ ENGINE_API bool Refuse(const char* command, const char* args);
 
 // execUserScript(): user.ltx is about to run / has run. While it runs the lock refuses stale values silently and counts them; at the
 // end the profile is applied (once, after the player's file) and the summary is logged.
+// In simple mode cfg_save records the previous manual settings.
+ENGINE_API const char* ManualValue(const char* command);
 ENGINE_API void BeginUserConfig();
 ENGINE_API void EndUserConfig();
 

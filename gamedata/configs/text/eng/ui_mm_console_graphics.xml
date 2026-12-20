@@ -18,10 +18,10 @@
 		<text>Performance</text>
 	</string>
 	<string id="ui_mm_gfx_fps">
-		<text>Frame rate</text>
+		<text>Frame rate limit</text>
 	</string>
 	<string id="ui_mm_gfx_fps_desc">
-		<text>Limits the frame rate to a rate the display shows evenly. Auto uses the mode's rate: Quality 40 on a 120 Hz iPad display, 30 on a 60 Hz one, 60 on a Mac; Performance 60 (120 on a 120 Hz Mac display).</text>
+		<text>Maximum frame rate. Auto depends on the device and display refresh rate.</text>
 	</string>
 	<string id="ui_mm_lst_gfx_fps_auto">
 		<text>Auto</text>
@@ -42,12 +42,66 @@
 		<text>Brightness</text>
 	</string>
 	<string id="ui_mm_gfx_brightness_desc">
-		<text>Overall brightness of the picture.</text>
+		<text>Overall image brightness.</text>
 	</string>
 	<string id="ui_mm_gfx_text_scale">
 		<text>Text size</text>
 	</string>
 	<string id="ui_mm_gfx_text_scale_desc">
-		<text>Size of the text in menus and on the HUD. The text follows the screen's height by itself; this makes it larger or smaller still. Applies when the video restarts.</text>
+		<text>Adjusts text size in menus and on the HUD after the next video restart.</text>
+	</string>
+	<string id="ui_mm_gfx_scale">
+		<text>Render resolution</text>
+	</string>
+	<string id="ui_mm_gfx_scale_desc">
+		<text>At 0.70 the scene uses 70% of the output width and height. The interface stays at full resolution. Lower values improve performance.</text>
+	</string>
+	<string id="ui_mm_gfx_upscaler">
+		<text>Upscaling</text>
+	</string>
+	<string id="ui_mm_gfx_upscaler_desc">
+		<text>How the scene is enlarged when render scale is below 1.00.</text>
+	</string>
+	<string id="ui_mm_lst_gfx_bilinear">
+		<text>Bilinear</text>
+	</string>
+	<string id="ui_mm_lst_gfx_metalfx">
+		<text>MetalFX</text>
+	</string>
+	<string id="ui_mm_gfx_sharpness">
+		<text>Sharpness</text>
+	</string>
+	<string id="ui_mm_gfx_sharpness_desc">
+		<text>Sharpens the upscaled scene. Set to 0 to disable.</text>
+	</string>
+	<string id="ui_mm_gfx_resolution">
+		<text>Window size</text>
+	</string>
+	<string id="ui_mm_gfx_resolution_desc">
+		<text>Borderless uses the entire display. Adjust render scale to change GPU load.</text>
+	</string>
+	<string id="ui_mm_gfx_controls">
+		<text>Settings mode</text>
+	</string>
+	<string id="ui_mm_lst_gfx_simple">
+		<text>Simple</text>
+	</string>
+	<string id="ui_mm_lst_gfx_advanced">
+		<text>Advanced</text>
+	</string>
+	<string id="ui_mm_gfx_preset">
+		<text>Graphics preset</text>
+	</string>
+	<string id="ui_mm_gfx_independent">
+		<text>Presets keep your render resolution. Returning to Advanced restores your manual settings.</text>
+	</string>
+	<string id="ui_mm_video_basic_gfx_controls_desc">
+		<text>Simple offers two presets. Advanced lets you adjust individual effects.</text>
+	</string>
+	<string id="ui_mm_video_basic_render_scale_desc">
+		<text>100% renders at full resolution. Lower values improve performance while keeping the interface sharp.</text>
+	</string>
+	<string id="ui_mm_video_basic_gfx_mode_desc">
+		<text>Quality improves shadows and draw distance. Performance reduces GPU load.</text>
 	</string>
 </string_table>

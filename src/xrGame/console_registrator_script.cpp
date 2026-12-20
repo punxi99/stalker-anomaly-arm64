@@ -119,6 +119,11 @@ static void console_execute(lua_State* L, CConsole* c, LPCSTR cmd)
 // not exist on Windows, and the script checks for them.
 static bool gfx_locks_active() { return xr_gfx::LocksActive(); }
 static bool gfx_is_locked(LPCSTR command) { return xr_gfx::IsLocked(command); }
+static LPCSTR gfx_manual_value(LPCSTR command)
+{
+    const char* value = xr_gfx::ManualValue(command);
+    return value ? value : "";
+}
 static LPCSTR gfx_profile_id() { return xr_gfx::ProfileId(); }
 static bool gfx_is_mac() { return xr_gfx::IsMac(); }
 static ::luabind::object gfx_frame_caps()
@@ -141,6 +146,7 @@ void console_registrator::script_register(lua_State* L)
 #ifdef XR_PLATFORM_APPLE
 		def("gfx_locks_active", &gfx_locks_active),
 		def("gfx_is_locked", &gfx_is_locked),
+		def("gfx_manual_value", &gfx_manual_value),
 		def("gfx_profile_id", &gfx_profile_id),
 		def("gfx_frame_caps", &gfx_frame_caps),
 		def("gfx_is_mac", &gfx_is_mac),

@@ -325,8 +325,21 @@ void BuildLockedSet(State& s)
     // the Mac keeps the window and the display mode
     if (s.hw.family == "mac")
     {
-        s.locked_exact.erase("vid_mode");
-        s.locked_exact.erase("rs_screenmode");
+        // The Mac menu exposes individual controls. Keep the platform restrictions
+        // for unsupported effects and the engine's second frame limiter.
+        const char* const manual[] = {
+            "vid_mode", "rs_screenmode", "rs_v_sync", "r__render_scale", "r__upscaler", "r__upscale_sharpness",
+            "ai_use_torch_dynamic_lights", "rs_vis_distance", "r__optimize_static_geom", "r__optimize_dynamic_geom",
+            "r__optimize_shadow_geom", "texture_lod", "r__geometry_lod", "r__tf_mipbias", "r__tf_aniso",
+            "r2_detail_bump", "r2_steep_parallax", "r__detail_density", "r__detail_radius", "r__detail_height",
+            "r__enable_grass_shadow", "r2_slight_fade", "r2_ls_squality", "r__actor_shadow", "r2_gloss_factor",
+            "r2_sun", "r2_sun_quality", "r2_sunshafts_mode", "r2_sunshafts_quality", "r2_sunshafts_value",
+            "r2_sunshafts_min", "r2_ssao_mode", "r2_ssao", "r2_soft_water", "r2_soft_particles", "r2_dof_enable",
+            "r3_dynamic_wet_surfaces", "g_wallmark_range_static", "g_wallmark_range_skeleton",
+            "particle_update_mod", "step_particle_distance",
+        };
+        for (const char* command : manual)
+            s.locked_exact.erase(command);
     }
     // the player's own choices are never locked
     for (const Entry& e : kUserDefaults)
@@ -490,6 +503,11 @@ std::vector<Setting> Settings(const CommandProbe& probe)
     if (!leaf)
         return {};
     std::vector<Setting> out = Resolve(leaf, s.mode, &probe, s.hw, false);
+    // A Mac preset must never supply a render resolution, including on first launch.
+    if (s.hw.family == "mac")
+        out.erase(std::remove_if(out.begin(), out.end(), [](const Setting& setting) {
+            return setting.key == "r__render_scale" || setting.key == "vid_mode" || setting.key == "rs_screenmode";
+        }), out.end());
     for (Setting& setting : out)
     {
         float lo = 0, hi = 0;
