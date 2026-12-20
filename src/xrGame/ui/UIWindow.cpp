@@ -106,6 +106,7 @@ void CUIWindow::ResetPPMode()
 }
 
 // latched once so an untouched game never pays for the ancestor lookup in the draw path
+static unsigned s_clip_children_windows = 0;
 static std::atomic<bool> s_clip_used{false};
 
 void CUIWindow::EnableClip(bool enable)
@@ -182,6 +183,7 @@ CUIWindow::CUIWindow()
 
 CUIWindow::~CUIWindow()
 {
+	SetClipChildren(false);
 	VERIFY(!(GetParent()&&IsAutoDelete()));
 
 	erase_capture_subtree(this);
@@ -220,14 +222,68 @@ CUIWindow::~CUIWindow()
 }
 
 
+void CUIWindow::SetClipChildren(bool on)
+{
+	if (on == m_bClipChildren)
+		return;
+	m_bClipChildren = on;
+	if (on)
+		++s_clip_children_windows;
+	else if (s_clip_children_windows)
+		--s_clip_children_windows;
+}
+
+bool CUIWindow::ClippedOut(const Fvector2& abs_pos) const
+{
+	if (!s_clip_children_windows)
+		return false;
+	for (CUIWindow* p = m_pParentWnd; p; p = p->m_pParentWnd)
+	{
+		if (!p->m_bClipChildren)
+			continue;
+		Frect r;
+		p->GetAbsoluteRect(r);
+		if (!r.in(abs_pos.x, abs_pos.y))
+			return true;
+	}
+	return false;
+}
+
+void CUIWindow::DrawOrdered()
+{
+	if (!m_bFlushText)
+	{
+		Draw();
+		return;
+	}
+	UI().RenderFont();
+	Draw();
+	UI().RenderFont();
+}
+
 void CUIWindow::Draw()
 {
-	for (WINDOW_LIST_it it = m_ChildWndList.begin(); m_ChildWndList.end() != it; ++it)
+	const bool clip = m_bClipChildren;
+	if (clip)
 	{
-		if (!(*it)) continue;
-		if (!(*it)->IsShown()) continue;
-		if ((*it)->GetCustomDraw()) continue;
-		(*it)->Draw();
+		Frect r;
+		GetAbsoluteRect(r);
+		// Text is only queued while windows draw and goes out in one batch afterwards, when the scissor is long gone: the
+		// text queued so far goes out now, before the scissor (it is not ours to clip), and ours under it, below.
+		UI().RenderFont();
+		UI().PushScissor(r);
+	}
+	for (CUIWindow* W : m_ChildWndList)
+	{
+		if (!W)		continue;
+		if (!W->IsShown())		continue;
+		if (W->GetCustomDraw())	continue;
+		W->DrawOrdered();
+	}
+	if (clip)
+	{
+		UI().RenderFont();
+		UI().PopScissor();
 	}
 #ifdef DEBUG
 	if(g_show_wnd_rect2){
@@ -255,7 +311,7 @@ void CUIWindow::Update()
 		Fvector2 temp = GetUICursor().GetCursorPosition();
 		Frect r;
 		GetAbsoluteRect(r);
-		cursor_on_window = !!r.in(temp) && HitClipPass(temp);
+		cursor_on_window = !!r.in(temp) && HitClipPass(temp) && !ClippedOut(temp);
 		// RECEIVE and LOST focus
 		if (m_bCursorOverWindow != cursor_on_window)
 		{

@@ -124,6 +124,7 @@ public:
 
 // Resolves which atlas key of `section` to load for the current Device.dwHeight.
 ENGINE_API LPCSTR GetFontTextureName(LPCSTR section);
+ENGINE_API bool ResolveFontFamily(LPCSTR base, string_path& out_texture, string256& why, float target_height = 0.f);
 
 #ifdef XR_PLATFORM_APPLE
 // The player's text size multiplier (console `ui_text_scale`, 0.75 to 1.5, applied to the fonts created after it changes: `vid_restart`).

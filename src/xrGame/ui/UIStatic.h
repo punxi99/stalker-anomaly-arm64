@@ -52,6 +52,7 @@ public:
 	virtual void InitTextureEx(LPCSTR tex_name, LPCSTR sh_name = "hud\\default");
 	CUIStaticItem* GetStaticItem() { return &m_UIStaticItem; }
 	void SetTextureRect_script(Frect* pr) { m_UIStaticItem.SetTextureRect(*pr); }
+	Fvector2 GetTextureSize_script();
 	const Frect* GetTextureRect_script() { return &m_UIStaticItem.GetTextureRect(); }
 
 	void SetHeadingPivot(const Fvector2& p, const Fvector2& offset, bool fixedLT)
