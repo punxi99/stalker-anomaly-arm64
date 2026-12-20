@@ -280,6 +280,11 @@ private:
     std::vector<Ref<Query>> pendingQueries_;
 
     Annotation* annotation_ = nullptr;
+    // The names the engine pushes with PIX_EVENT (ID3DUserDefinedAnnotation), innermost last. A debug group on the
+    // command buffer names the CPU-side interval only; a profile of the GPU intervals needs the name on each
+    // render, compute and blit encoder, so the encoders are created with the group that is open.
+    std::vector<std::string> debugGroups_;
+    void labelEncoder(id encoder);
 };
 
 } // namespace mtl_d3d11

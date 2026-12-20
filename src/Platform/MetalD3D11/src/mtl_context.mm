@@ -100,6 +100,7 @@ public:
         ctx->ensureCommandBuffer();
         NSString* s = [[NSString alloc] initWithBytes:name length:wcslen(name) * sizeof(wchar_t) encoding:NSUTF32LittleEndianStringEncoding];
         [ctx->cb_ pushDebugGroup:s ?: @"event"];
+        ctx->debugGroups_.push_back(s ? std::string([s UTF8String]) : std::string("event"));
         return ++depth;
     }
     INT EndEvent() override
@@ -107,6 +108,8 @@ public:
         if (depth > 0 && ctx->cb_)
         {
             [ctx->cb_ popDebugGroup];
+            if (!ctx->debugGroups_.empty())
+                ctx->debugGroups_.pop_back();
             return --depth;
         }
         return -1;
@@ -259,6 +262,15 @@ void Context::waitIdle()
 
 void Context::Flush() { commit(false); }
 
+// Metal System Trace names a GPU interval after its encoder, not after the command buffer's debug group: give every
+// encoder the engine's current PIX_EVENT so a profile reports the cost of `DEFER_SUN`, `DEFER_PART1_SPLIT` and so on.
+void Context::labelEncoder(id encoder)
+{
+    if (debugGroups_.empty() || !encoder)
+        return;
+    ((id<MTLCommandEncoder>)encoder).label = [NSString stringWithUTF8String:debugGroups_.back().c_str()];
+}
+
 id<MTLBlitCommandEncoder> Context::blit(bool)
 {
     if (enc_ == Enc::Blit)
@@ -266,6 +278,7 @@ id<MTLBlitCommandEncoder> Context::blit(bool)
     endEncoder();
     ensureCommandBuffer();
     be_ = [cb_ blitCommandEncoder];
+    labelEncoder(be_);
     enc_ = Enc::Blit;
     ++stats.blitPasses;
     return be_;
@@ -297,6 +310,7 @@ id<MTLComputeCommandEncoder> Context::computeEncoder()
     endEncoder();
     ensureCommandBuffer();
     ce_ = [cb_ computeCommandEncoder];
+    labelEncoder(ce_);
     enc_ = Enc::Compute;
     ++stats.computePasses;
     resetEncoderCaches();
@@ -518,6 +532,7 @@ void Context::beginRenderPass(const PassState& want)
     }
 
     re_ = [cb_ renderCommandEncoderWithDescriptor:rp];
+    labelEncoder(re_);
     enc_ = Enc::Render;
     pass_ = want;
     pass_.active = true;
@@ -570,6 +585,7 @@ void Context::materializeClear(size_t index)
         }
     }
     id<MTLRenderCommandEncoder> e = [cb_ renderCommandEncoderWithDescriptor:rp];
+    labelEncoder(e);
     [e endEncoding];
     ++stats.renderPasses;
     ++stats.materializedClears;
@@ -1767,7 +1783,11 @@ void Context::zeroInitialise(TextureCore* t)
                 pd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
                 pd.colorAttachments[0].storeAction = MTLStoreActionStore;
             }
-            [[cb_ renderCommandEncoderWithDescriptor:pd] endEncoding];
+            {
+                id<MTLRenderCommandEncoder> clearPass = [cb_ renderCommandEncoderWithDescriptor:pd];
+                labelEncoder(clearPass);
+                [clearPass endEncoding];
+            }
         }
     t->lastWriteSerial = serial_;
 }
@@ -2009,6 +2029,7 @@ void Context::ResolveSubresource(ID3D11Resource* pDst, UINT dstSub, ID3D11Resour
     a.resolveLevel = dstSub % d->mips;
     a.resolveSlice = dstSub / d->mips;
     id<MTLRenderCommandEncoder> e = [cb_ renderCommandEncoderWithDescriptor:rp];
+    labelEncoder(e);
     [e endEncoding];
     ++stats.renderPasses;
     ++stats.passBreaksByCopy;
