@@ -63,6 +63,9 @@ void CLevel::remove_objects()
 			ClientReceive();
 			ProcessGameEvents();
 			Objects.Update(false);
+			// No render pass runs in this loop. Drain deferred destroys before
+			// clearing restrictions and restarting ALife, as in RayLink b73.
+			Objects.ProcessDestroyQueue();
 #ifdef DEBUG
 			Msg						("Update objects list...");
 #endif // #ifdef DEBUG
