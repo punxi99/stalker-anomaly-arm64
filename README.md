@@ -1,3 +1,14 @@
+# RayLink b73 for macOS on Apple Silicon
+
+This branch integrates the RayLink b73 co-op client into the native Apple port. It includes the SwiftUI launcher,
+RayLink menu, save reload fixes, borderless windows and manual graphics controls with independent render scale.
+
+**[Build or update the Mac client](docs/RAYLINK-MAC.md)** · [Source snapshot](https://github.com/punxi99/stalker-anomaly-arm64/tree/raylink-b73-mac-v1)
+
+Use the linked instructions for this branch. The upstream project description and its original build instructions follow below.
+
+---
+
 # STALKER Anomaly for iPad
 
 A native port of [S.T.A.L.K.E.R. Anomaly](https://www.moddb.com/mods/stalker-anomaly) 1.5.3 to

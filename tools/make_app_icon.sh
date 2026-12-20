@@ -66,7 +66,25 @@ if swift "$here/app_icon/compose_icon.swift" mac "$master" "$mac"; then
         sips -z $size $size "$mac" --out "$iconset/icon_${size}x${size}.png" >/dev/null
         sips -z $((size * 2)) $((size * 2)) "$mac" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
     done
-    iconutil -c icns "$iconset" -o "$out/AppIcon.icns"
+    if ! iconutil -c icns "$iconset" -o "$out/AppIcon.icns"; then
+        # Some headless macOS builds reject the iconset. Package the same PNGs as ICNS chunks.
+        /usr/bin/python3 -I - "$iconset" "$out/AppIcon.icns" <<'PYTHON'
+import struct
+import sys
+from pathlib import Path
+
+def chunk(tag, data):
+    return struct.pack(">4sI", tag, len(data) + 8) + data
+
+icons = []
+for size, normal, retina in [(16, b"icp4", b"ic11"), (32, b"icp5", b"ic12"),
+                             (128, b"ic07", b"ic13"), (256, b"ic08", b"ic14"), (512, b"ic09", b"ic10")]:
+    for suffix, code in [("", normal), ("@2x", retina)]:
+        path = Path(sys.argv[1]) / f"icon_{size}x{size}{suffix}.png"
+        icons.append(chunk(code, path.read_bytes()))
+Path(sys.argv[2]).write_bytes(chunk(b"icns", b"".join(icons)))
+PYTHON
+    fi
     rm -rf "$iconset"
 else
     echo "make_app_icon: swift is not available, the macOS bundle gets no icon" >&2
